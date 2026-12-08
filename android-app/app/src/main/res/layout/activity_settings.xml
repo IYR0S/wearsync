@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/gemini_bg"
+    android:layoutDirection="rtl">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:text="הגדרות קו ימות המשיח"
+            android:textColor="@color/gemini_blue"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="מספר קו (למשל 0771234567):"
+            android:textColor="@color/gemini_text_secondary"
+            android:textSize="11sp" />
+
+        <EditText
+            android:id="@+id/et_yemot_phone"
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
+            android:layout_marginTop="3dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_input_pill"
+            android:inputType="phone"
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp"
+            android:singleLine="true"
+            android:textColor="@color/gemini_text_primary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="שלוחה (ריק אם קו ישיר, או למשל 1):"
+            android:textColor="@color/gemini_text_secondary"
+            android:textSize="11sp" />
+
+        <EditText
+            android:id="@+id/et_yemot_ext"
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
+            android:layout_marginTop="3dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_input_pill"
+            android:inputType="phone"
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp"
+            android:singleLine="true"
+            android:textColor="@color/gemini_text_primary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="השהיות לפני DTMF (1-6, מומלץ 2):"
+            android:textColor="@color/gemini_text_secondary"
+            android:textSize="11sp" />
+
+        <EditText
+            android:id="@+id/et_pauses"
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
+            android:layout_marginTop="3dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_input_pill"
+            android:inputType="number"
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp"
+            android:singleLine="true"
+            android:textColor="@color/gemini_text_primary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="מצב קבלת תשובה:"
+            android:textColor="@color/gemini_text_secondary"
+            android:textSize="11sp" />
+
+        <RadioGroup
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rb_mode_fsk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="טקסט עברי (מודם FSK)"
+                android:textColor="@color/gemini_text_primary"
+                android:textSize="11sp" />
+
+            <RadioButton
+                android:id="@+id/rb_mode_voice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="הקלטה קולית שמורה"
+                android:textColor="@color/gemini_text_primary"
+                android:textSize="11sp" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="מקור הקלטת שיחה:"
+            android:textColor="@color/gemini_text_secondary"
+            android:textSize="11sp" />
+
+        <RadioGroup
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rb_src_voice_call"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="קו שיחה פנימי (VOICE_CALL)"
+                android:textColor="@color/gemini_text_primary"
+                android:textSize="11sp" />
+
+            <RadioButton
+                android:id="@+id/rb_src_mic"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="מיקרופון / ספיקר (MIC)"
+                android:textColor="@color/gemini_text_primary"
+                android:textSize="11sp" />
+        </RadioGroup>
+
+        <Button
+            android:id="@+id/btn_save_settings"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginBottom="6dp"
+            android:background="@drawable/bg_mode_badge"
+            android:text="שמור הגדרות"
+            android:textColor="@color/gemini_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_clear_chat"
+            android:layout_width="match_parent"
+            android:layout_height="30dp"
+            android:background="@drawable/bg_gemini_card"
+            android:text="נקה היסטוריית צ'אט"
+            android:textColor="@color/gemini_coral"
+            android:textSize="11sp" />
+    </LinearLayout>
+</ScrollView>

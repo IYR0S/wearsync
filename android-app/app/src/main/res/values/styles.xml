@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="GeminiDarkTheme" parent="android:Theme.Holo.NoActionBar">
+        <item name="android:windowBackground">@color/gemini_bg</item>
+        <item name="android:colorBackground">@color/gemini_bg</item>
+        <item name="android:textColor">@color/gemini_text_primary</item>
+        <item name="android:textColorHint">@color/gemini_text_secondary</item>
+        <item name="android:editTextColor">@color/gemini_text_primary</item>
+    </style>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Authentic Gemini Dark Mode Palette -->
+    <color name="gemini_bg">#131314</color>
+    <color name="gemini_surface">#1E1F20</color>
+    <color name="gemini_user_bubble">#282A2C</color>
+    <color name="gemini_input_bg">#1E1F20</color>
+    <color name="gemini_text_primary">#E3E3E3</color>
+    <color name="gemini_text_secondary">#9AA0A6</color>
+    <color name="gemini_blue">#8AB4F8</color>
+    <color name="gemini_purple">#C58AF9</color>
+    <color name="gemini_coral">#D96570</color>
+    <color name="gemini_border">#333537</color>
+    <color name="gemini_focus_ring">#8AB4F8</color>
+</resources>

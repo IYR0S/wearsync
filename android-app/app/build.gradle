@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.geminiqin.app'
+    compileSdk 30
+
+    defaultConfig {
+        applicationId "com.geminiqin.app"
+        minSdk 19
+        // targetSdk 22 keeps legacy KitKat/Lollipop telephony & VOICE_CALL behavior seamless on Xiaomi Qin 1s+
+        targetSdk 22
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lintOptions {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // Zero external dependencies -> tiny ~250KB APK optimized for Xiaomi Qin 1s+ (Android 4.4.4 / 256MB RAM)
+}

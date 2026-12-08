@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/gemini_bg"
+    android:orientation="vertical"
+    android:layoutDirection="rtl">
+
+    <!-- Top Gemini Header Bar (compact for 240x320 QVGA) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:background="@color/gemini_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="8dp"
+        android:paddingRight="8dp">
+
+        <com.geminiqin.app.GeminiSparkleView
+            android:id="@+id/header_sparkle"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_marginLeft="5dp" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/app_name"
+            android:textColor="@color/gemini_text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_mode_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="24dp"
+            android:layout_marginLeft="4dp"
+            android:background="@drawable/bg_mode_badge"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingLeft="7dp"
+            android:paddingRight="7dp"
+            android:text="FSK טקסט"
+            android:textColor="@color/gemini_blue"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btn_settings"
+            android:layout_width="26dp"
+            android:layout_height="24dp"
+            android:background="@drawable/bg_gemini_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/btn_settings"
+            android:textColor="@color/gemini_text_secondary"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Thin subtle Gemini divider -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/gemini_border" />
+
+    <!-- Center Chat Area / Empty Gemini Greeting -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/empty_state"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <com.geminiqin.app.GeminiSparkleView
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_marginBottom="8dp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/greeting_title"
+                android:textColor="@color/gemini_blue"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:gravity="center"
+                android:text="@string/greeting_subtitle"
+                android:textColor="@color/gemini_text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <ListView
+            android:id="@+id/lv_chat"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:dividerHeight="4dp"
+            android:padding="6dp"
+            android:transcriptMode="normal"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- Bottom Gemini Pill Input Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/gemini_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="6dp">
+
+        <EditText
+            android:id="@+id/et_prompt"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input_pill"
+            android:gravity="right|center_vertical"
+            android:hint="@string/hint_prompt"
+            android:imeOptions="actionSend"
+            android:inputType="text"
+            android:maxLines="1"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:singleLine="true"
+            android:textColor="@color/gemini_text_primary"
+            android:textColorHint="@color/gemini_text_secondary"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btn_send"
+            android:layout_width="44dp"
+            android:layout_height="32dp"
+            android:layout_marginRight="5dp"
+            android:background="@drawable/bg_mode_badge"
+            android:focusable="true"
+            android:padding="0dp"
+            android:text="@string/btn_send"
+            android:textColor="@color/gemini_text_primary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

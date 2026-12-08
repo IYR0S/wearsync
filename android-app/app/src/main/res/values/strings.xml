@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gemini</string>
+    <string name="settings_title">הגדרות קו</string>
+    <string name="greeting_title">שלום</string>
+    <string name="greeting_subtitle">במה אפשר לעזור היום?</string>
+    <string name="hint_prompt">שאל את Gemini...</string>
+    <string name="btn_send">שלח</string>
+    <string name="btn_settings">⚙</string>
+</resources>
