@@ -1,10 +1,57 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Gemini</string>
-    <string name="settings_title">הגדרות קו</string>
     <string name="greeting_title">שלום</string>
     <string name="greeting_subtitle">במה אפשר לעזור היום?</string>
-    <string name="hint_prompt">שאל את Gemini...</string>
-    <string name="btn_send">שלח</string>
-    <string name="btn_settings">⚙</string>
+
+    <string name="chip_1">תן לי עובדה מעניינת</string>
+    <string name="chip_2">תרגם לאנגלית</string>
+    <string name="chip_3">סכם לי נושא</string>
+
+    <string name="input_hint">שאל את Gemini...</string>
+    <string name="cd_settings">הגדרות</string>
+    <string name="cd_record">הקלטת תשובה קולית</string>
+    <string name="cd_stop_record">עצור ושמור הקלטה</string>
+    <string name="cd_send">שלח הודעה</string>
+    <string name="cd_mode_badge">החלף מצב תשובה</string>
+
+    <string name="mode_dtmf">DTMF</string>
+    <string name="mode_fsk">FSK</string>
+    <string name="mode_voice">קול</string>
+    <string name="mode_switched_fmt">מצב תשובה: %1$s</string>
+
+    <string name="status_dialing">מחייג לימות המשיח...</string>
+    <string name="status_recording_fmt">מקליט שיחה (%1$s)...</string>
+    <string name="status_decoding">מפענח תשובה...</string>
+    <string name="status_call_failed">שגיאה בביצוע השיחה</string>
+    <string name="status_audio_fallback">לא זוהה טקסט נקי — נשמרה הקלטה קולית</string>
+    <string name="status_empty_recording">לא הוקלט שמע בשיחה</string>
+    <string name="voice_message_label">הודעה קולית מ-Gemini</string>
+    <string name="voice_prompt_default">שלום</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">הגדרות Gemini</string>
+    <string name="settings_phone_label">מספר טלפון (ימות המשיח)</string>
+    <string name="settings_ext_label">נתיב שלוחה (למשל 1,1)</string>
+    <string name="settings_pauses_label">השהיות פתיחה (פסיקים)</string>
+    <string name="settings_mode_label">מצב תשובה ברירת מחדל</string>
+    <string name="settings_audio_source_label">מקור הקלטת שמע</string>
+    <string name="settings_save">שמור הגדרות</string>
+    <string name="settings_clear_chat">נקה היסטוריית שיחה</string>
+    <string name="settings_saved">ההגדרות נשמרו</string>
+    <string name="settings_cleared">היסטוריית השיחה נמחקה</string>
+    <string name="settings_clear_confirm_title">ניקוי שיחה</string>
+    <string name="settings_clear_confirm_msg">למחוק את כל ההודעות וההקלטות?</string>
+    <string name="dialog_yes">כן</string>
+    <string name="dialog_cancel">ביטול</string>
+    <string name="settings_back">חזרה</string>
+
+    <string name="mode_opt_dtmf">טקסט DTMF (מומלץ, מצב 3)</string>
+    <string name="mode_opt_fsk">טקסט FSK (גיבוי, מצב 2)</string>
+    <string name="mode_opt_voice">קול מוקלט (מצב 1)</string>
+
+    <string name="audio_src_voice_call">שיחה קולית VOICE_CALL (ברירת מחדל)</string>
+    <string name="audio_src_downlink">ערוץ נכנס VOICE_DOWNLINK</string>
+    <string name="audio_src_comm">תקשורת VOICE_COMMUNICATION</string>
+    <string name="audio_src_mic">מיקרופון MIC</string>
 </resources>

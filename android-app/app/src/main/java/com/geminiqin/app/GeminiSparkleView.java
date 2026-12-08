@@ -10,41 +10,56 @@ import android.util.AttributeSet;
 import android.view.View;
 
 /**
- * Custom Canvas 4-point Gemini Sparkle logo with authentic blue-to-purple-to-coral gradient.
- * Works natively on Android 4.4.4 KitKat (API 19) with zero VectorDrawable compatibility issues.
+ * Custom Canvas 4-point Gemini Sparkle view with authentic Gemini gradient
+ * (#4285F4 -> #9B72CB -> #D96570) and smooth pulse/rotation animation while
+ * calling or decoding. Zero vector XML drawables (100% KitKat API 19 native).
  */
-public class GeminiSparkleView extends View {
+public final class GeminiSparkleView extends View {
+
+    private static final int[] GEMINI_COLORS = new int[]{
+            0xFF4285F4, // Blue
+            0xFF9B72CB, // Purple
+            0xFFD96570  // Coral
+    };
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path path = new Path();
-    private float pulsePhase = 0f;
-    private boolean animating = false;
+    private final Path starPath = new Path();
 
-    private final Runnable pulseTicker = new Runnable() {
+    private boolean animating = false;
+    private float phase = 0f;
+
+    private final Runnable animTick = new Runnable() {
         @Override
         public void run() {
             if (!animating) {
                 return;
             }
-            pulsePhase += 0.14f;
-            if (pulsePhase > (float) (Math.PI * 2.0)) {
-                pulsePhase -= (float) (Math.PI * 2.0);
+            phase += 0.12f;
+            if (phase > (float) (Math.PI * 2.0)) {
+                phase -= (float) (Math.PI * 2.0);
             }
             invalidate();
-            postDelayed(this, 45);
+            postDelayed(this, 40L);
         }
     };
 
     public GeminiSparkleView(Context context) {
         super(context);
+        init();
     }
 
     public GeminiSparkleView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        init();
     }
 
     public GeminiSparkleView(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
+        init();
+    }
+
+    private void init() {
+        paint.setStyle(Paint.Style.FILL);
     }
 
     public void setAnimating(boolean active) {
@@ -52,11 +67,11 @@ public class GeminiSparkleView extends View {
             return;
         }
         this.animating = active;
-        removeCallbacks(pulseTicker);
+        removeCallbacks(animTick);
         if (active) {
-            post(pulseTicker);
+            post(animTick);
         } else {
-            pulsePhase = 0f;
+            phase = 0f;
             invalidate();
         }
     }
@@ -65,15 +80,33 @@ public class GeminiSparkleView extends View {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w > 0 && h > 0) {
-            LinearGradient gradient = new LinearGradient(
-                    0, 0, w, h,
-                    new int[]{0xFF4285F4, 0xFF9B72CB, 0xFFD96570},
-                    new float[]{0.0f, 0.55f, 1.0f},
-                    Shader.TileMode.CLAMP
-            );
-            paint.setShader(gradient);
-            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(
+                    0f, 0f, (float) w, (float) h,
+                    GEMINI_COLORS,
+                    new float[]{0f, 0.5f, 1f},
+                    Shader.TileMode.CLAMP));
+            rebuildStarPath(w, h);
         }
+    }
+
+    private void rebuildStarPath(int w, int h) {
+        float cx = w * 0.5f;
+        float cy = h * 0.5f;
+        float r = Math.min(w, h) * 0.48f;
+        float ctrl = r * 0.14f;
+
+        starPath.reset();
+        // Top point
+        starPath.moveTo(cx, cy - r);
+        // Curve to right point
+        starPath.quadTo(cx + ctrl, cy - ctrl, cx + r, cy);
+        // Curve to bottom point
+        starPath.quadTo(cx + ctrl, cy + ctrl, cx, cy + r);
+        // Curve to left point
+        starPath.quadTo(cx - ctrl, cy + ctrl, cx - r, cy);
+        // Curve back to top point
+        starPath.quadTo(cx - ctrl, cy - ctrl, cx, cy - r);
+        starPath.close();
     }
 
     @Override
@@ -81,30 +114,26 @@ public class GeminiSparkleView extends View {
         super.onDraw(canvas);
         int w = getWidth();
         int h = getHeight();
-        if (w == 0 || h == 0) {
+        if (w <= 0 || h <= 0) {
             return;
         }
-
         float cx = w * 0.5f;
         float cy = h * 0.5f;
-        float scale = animating ? (0.86f + 0.14f * (float) Math.sin(pulsePhase)) : 1.0f;
-        float r = Math.min(w, h) * 0.46f * scale;
-        float c = r * 0.18f; // sharp inward control curve for the signature 4-point Gemini star
 
-        path.reset();
-        path.moveTo(cx, cy - r);
-        path.quadTo(cx + c, cy - c, cx + r, cy);
-        path.quadTo(cx + c, cy + c, cx, cy + r);
-        path.quadTo(cx - c, cy + c, cx - r, cy);
-        path.quadTo(cx - c, cy - c, cx, cy - r);
-        path.close();
-
-        canvas.drawPath(path, paint);
+        canvas.save();
+        if (animating) {
+            float scale = 0.88f + 0.14f * (float) Math.sin(phase);
+            float degrees = (phase / (float) (Math.PI * 2.0)) * 90f;
+            canvas.scale(scale, scale, cx, cy);
+            canvas.rotate(degrees, cx, cy);
+        }
+        canvas.drawPath(starPath, paint);
+        canvas.restore();
     }
 
     @Override
     protected void onDetachedFromWindow() {
+        removeCallbacks(animTick);
         super.onDetachedFromWindow();
-        removeCallbacks(pulseTicker);
     }
 }

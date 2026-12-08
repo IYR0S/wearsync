@@ -1,32 +1,47 @@
 package com.geminiqin.app;
 
 import android.content.Context;
+import android.media.MediaPlayer;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * Gemini-styled RTL chat ListView adapter for 240x320 QVGA screens.
+ * RTL Hebrew chat stream adapter supporting:
+ *   - User pill bubbles (#282A2C, tighter top-right corner)
+ *   - Clean open Gemini text replies with 4-point GeminiSparkleView
+ *   - Inline Gemini Voice Player Pill (▶ / ■, duration, visual bar) playable via MediaPlayer
  */
-public class ChatAdapter extends BaseAdapter {
+public final class ChatAdapter extends BaseAdapter {
 
     private final LayoutInflater inflater;
-    private final List<ChatMessage> messages;
-    private long playingMessageId = -1;
+    private final List<ChatMessage> messages = new ArrayList<ChatMessage>();
 
-    public ChatAdapter(Context context, List<ChatMessage> messages) {
+    private MediaPlayer mediaPlayer;
+    private long playingMessageId = -1L;
+
+    public ChatAdapter(Context context) {
         this.inflater = LayoutInflater.from(context);
-        this.messages = messages;
     }
 
-    public void setPlayingMessageId(long msgId) {
-        this.playingMessageId = msgId;
+    public void setMessages(List<ChatMessage> list) {
+        messages.clear();
+        if (list != null) {
+            messages.addAll(list);
+        }
         notifyDataSetChanged();
+    }
+
+    public void addMessage(ChatMessage msg) {
+        if (msg != null) {
+            messages.add(msg);
+            notifyDataSetChanged();
+        }
     }
 
     @Override
@@ -46,52 +61,106 @@ public class ChatAdapter extends BaseAdapter {
 
     @Override
     public int getViewTypeCount() {
-        return 2;
+        return 3;
     }
 
     @Override
     public int getItemViewType(int position) {
-        return messages.get(position).type == ChatMessage.TYPE_USER ? 0 : 1;
+        return messages.get(position).type;
     }
 
     @Override
     public View getView(int position, View convertView, ViewGroup parent) {
-        ChatMessage msg = messages.get(position);
+        final ChatMessage msg = messages.get(position);
+        int viewType = msg.type;
 
-        if (msg.type == ChatMessage.TYPE_USER) {
-            if (convertView == null) {
-                convertView = inflater.inflate(R.layout.item_user_message, parent, false);
+        if (viewType == ChatMessage.TYPE_USER) {
+            View v = convertView;
+            if (v == null) {
+                v = inflater.inflate(R.layout.item_message_user, parent, false);
             }
-            TextView tv = (TextView) convertView.findViewById(R.id.tv_user_text);
-            tv.setText(msg.text);
-            return convertView;
+            TextView txt = (TextView) v.findViewById(R.id.txt_user_message);
+            txt.setText(msg.text);
+            return v;
         }
 
-        if (convertView == null) {
-            convertView = inflater.inflate(R.layout.item_gemini_message, parent, false);
-        }
+        if (viewType == ChatMessage.TYPE_AI_VOICE) {
+            View v = convertView;
+            if (v == null) {
+                v = inflater.inflate(R.layout.item_message_voice, parent, false);
+            }
+            TextView icon = (TextView) v.findViewById(R.id.txt_voice_play_icon);
+            TextView label = (TextView) v.findViewById(R.id.txt_voice_label);
+            TextView duration = (TextView) v.findViewById(R.id.txt_voice_duration);
+            GeminiSparkleView sparkle = (GeminiSparkleView) v.findViewById(R.id.voice_sparkle);
 
-        GeminiSparkleView sparkle = (GeminiSparkleView) convertView.findViewById(R.id.iv_sparkle);
-        TextView tvText = (TextView) convertView.findViewById(R.id.tv_gemini_text);
-        TextView tvVoiceBadge = (TextView) convertView.findViewById(R.id.tv_voice_badge);
-
-        boolean isPending = (msg.type == ChatMessage.TYPE_GEMINI_STATUS);
-        sparkle.setAnimating(isPending);
-
-        tvText.setText(msg.text != null ? msg.text : "");
-        tvText.setTextColor(isPending ? 0xFFA8C7FA : 0xFFE3E3E3);
-
-        if (msg.type == ChatMessage.TYPE_GEMINI_VOICE && msg.hasAudio()) {
-            tvVoiceBadge.setVisibility(View.VISIBLE);
             boolean isPlaying = (msg.id == playingMessageId);
-            String label = isPlaying
-                    ? String.format(Locale.US, "■ עוצר (%d ש')", msg.durationSec)
-                    : String.format(Locale.US, "▶ השמע הקלטה (%d ש')", msg.durationSec);
-            tvVoiceBadge.setText(label);
-        } else {
-            tvVoiceBadge.setVisibility(View.GONE);
+            icon.setText(isPlaying ? "■" : "▶");
+            sparkle.setAnimating(isPlaying);
+            if (msg.text != null && !msg.text.isEmpty()) {
+                label.setText(msg.text);
+            } else {
+                label.setText(R.string.voice_message_label);
+            }
+            duration.setText(msg.getFormattedDuration());
+            return v;
         }
 
-        return convertView;
+        // TYPE_AI_TEXT
+        View v = convertView;
+        if (v == null) {
+            v = inflater.inflate(R.layout.item_message_ai, parent, false);
+        }
+        TextView txt = (TextView) v.findViewById(R.id.txt_ai_message);
+        txt.setText(msg.text);
+        return v;
+    }
+
+    public void toggleVoicePlayback(ChatMessage msg) {
+        if (msg == null || !msg.isVoice()) {
+            return;
+        }
+        if (playingMessageId == msg.id) {
+            stopPlayback();
+            return;
+        }
+        stopPlayback();
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            mp.setDataSource(msg.audioPath);
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer player) {
+                    stopPlayback();
+                }
+            });
+            mp.prepare();
+            mp.start();
+            mediaPlayer = mp;
+            playingMessageId = msg.id;
+            notifyDataSetChanged();
+        } catch (Exception ignored) {
+            stopPlayback();
+        }
+    }
+
+    public void stopPlayback() {
+        if (mediaPlayer != null) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.stop();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                mediaPlayer.release();
+            } catch (Exception ignored) {
+            }
+            mediaPlayer = null;
+        }
+        if (playingMessageId != -1L) {
+            playingMessageId = -1L;
+            notifyDataSetChanged();
+        }
     }
 }

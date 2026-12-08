@@ -2,123 +2,159 @@ package com.geminiqin.app;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.media.MediaPlayer;
-import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.AdapterView;
-import android.widget.Button;
 import android.widget.EditText;
-import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Main Gemini-styled chat screen tailored for Xiaomi Qin 1s+ (240x320 QVGA, Android 4.4.4 KitKat).
- *
- * Physical Keypad Shortcuts:
- *  - DPAD UP/DOWN: Scroll chat history & select voice bubbles
- *  - DPAD CENTER on voice bubble: Play / Stop recorded AI reply
- *  - '#' key (when input not focused) or Mode badge: Toggle FSK Text <-> Voice Recording mode
- *  - MENU key or Settings button: Open Yemot HaMashiach settings
+ * Main Gemini Mobile dark UI activity adapted for Xiaomi Qin 1s+ (240x320 QVGA)
+ * with full physical D-Pad/keypad support and direct voice-record button.
  */
-public class MainActivity extends Activity implements CallSessionManager.Callback {
+public final class MainActivity extends Activity implements CallSessionManager.Callback {
 
-    public static final String PREFS_NAME = "gemini_qin_prefs";
-    public static final String KEY_PHONE = "yemot_phone";
-    public static final String KEY_EXT = "yemot_ext";
-    public static final String KEY_PAUSES = "yemot_pauses";
-    public static final String KEY_MODE = "reply_mode";
-    public static final String KEY_AUDIO_SOURCE = "audio_source";
-
+    private AppPrefs prefs;
     private ChatDbHelper dbHelper;
-    private CallSessionManager callManager;
-    private ChatAdapter adapter;
-    private final List<ChatMessage> messages = new ArrayList<ChatMessage>();
+    private CallSessionManager callSessionManager;
+    private ChatAdapter chatAdapter;
 
-    private ListView lvChat;
-    private LinearLayout emptyState;
-    private EditText etPrompt;
-    private Button btnSend;
-    private TextView tvModeBadge;
-    private TextView btnSettings;
     private GeminiSparkleView headerSparkle;
-
-    private String currentMode = DtmfCodec.MODE_FSK;
-    private MediaPlayer mediaPlayer;
-    private long playingMsgId = -1;
+    private GeminiSparkleView welcomeSparkle;
+    private GeminiSparkleView statusSparkle;
+    private TextView btnModeBadge;
+    private IconButtonView btnSettings;
+    private View emptyStateContainer;
+    private ListView chatList;
+    private View statusBanner;
+    private TextView txtStatus;
+    private EditText inputMessage;
+    private IconButtonView btnRecord;
+    private IconButtonView btnSend;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        prefs = new AppPrefs(this);
         dbHelper = new ChatDbHelper(this);
-        callManager = new CallSessionManager(this, this);
+        callSessionManager = new CallSessionManager(this, this);
+        chatAdapter = new ChatAdapter(this);
 
-        lvChat = (ListView) findViewById(R.id.lv_chat);
-        emptyState = (LinearLayout) findViewById(R.id.empty_state);
-        etPrompt = (EditText) findViewById(R.id.et_prompt);
-        btnSend = (Button) findViewById(R.id.btn_send);
-        tvModeBadge = (TextView) findViewById(R.id.tv_mode_badge);
-        btnSettings = (TextView) findViewById(R.id.btn_settings);
-        headerSparkle = (GeminiSparkleView) findViewById(R.id.header_sparkle);
-
-        adapter = new ChatAdapter(this, messages);
-        lvChat.setAdapter(adapter);
-
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        currentMode = prefs.getString(KEY_MODE, DtmfCodec.MODE_FSK);
+        bindViews();
+        setupListeners();
         updateModeBadge();
+        refreshMessages();
+    }
 
-        loadMessages();
+    private void bindViews() {
+        headerSparkle = (GeminiSparkleView) findViewById(R.id.header_sparkle);
+        welcomeSparkle = (GeminiSparkleView) findViewById(R.id.welcome_sparkle);
+        statusSparkle = (GeminiSparkleView) findViewById(R.id.status_sparkle);
+        btnModeBadge = (TextView) findViewById(R.id.btn_mode_badge);
+        btnSettings = (IconButtonView) findViewById(R.id.btn_settings);
+        emptyStateContainer = findViewById(R.id.empty_state_container);
+        chatList = (ListView) findViewById(R.id.chat_list);
+        statusBanner = findViewById(R.id.status_banner);
+        txtStatus = (TextView) findViewById(R.id.txt_status);
+        inputMessage = (EditText) findViewById(R.id.input_message);
+        btnRecord = (IconButtonView) findViewById(R.id.btn_record);
+        btnSend = (IconButtonView) findViewById(R.id.btn_send);
 
-        btnSend.setOnClickListener(new View.OnClickListener() {
+        btnSettings.setIconType(IconButtonView.ICON_SETTINGS);
+        btnRecord.setIconType(IconButtonView.ICON_MIC);
+        btnSend.setIconType(IconButtonView.ICON_SEND);
+
+        chatList.setAdapter(chatAdapter);
+    }
+
+    private void setupListeners() {
+        btnModeBadge.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                sendCurrentPrompt();
-            }
-        });
-
-        tvModeBadge.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                toggleMode();
+                cycleReplyMode();
             }
         });
 
         btnSettings.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                openSettings();
             }
         });
 
-        lvChat.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+        View.OnClickListener chipClick = new View.OnClickListener() {
             @Override
-            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                ChatMessage msg = messages.get(position);
-                if (msg.hasAudio()) {
-                    toggleAudioPlayback(msg);
+            public void onClick(View v) {
+                if (v instanceof TextView) {
+                    String prompt = ((TextView) v).getText().toString().trim();
+                    if (!prompt.isEmpty()) {
+                        inputMessage.setText(prompt);
+                        sendPrompt(prompt, prefs.getReplyMode());
+                    }
+                }
+            }
+        };
+        findViewById(R.id.chip_1).setOnClickListener(chipClick);
+        findViewById(R.id.chip_2).setOnClickListener(chipClick);
+        findViewById(R.id.chip_3).setOnClickListener(chipClick);
+
+        // Direct Mic / Voice-Record button (or Stop & Save when active)
+        btnRecord.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (callSessionManager.isSessionActive()) {
+                    callSessionManager.stopAndFinalizeManually();
+                } else {
+                    String text = inputMessage.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        text = getString(R.string.voice_prompt_default);
+                    }
+                    sendPrompt(text, DtmfCodec.MODE_VOICE);
                 }
             }
         });
 
-        etPrompt.setOnKeyListener(new View.OnKeyListener() {
+        btnSend.setOnClickListener(new View.OnClickListener() {
             @Override
-            public boolean onKey(View v, int keyCode, KeyEvent event) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ENTER) {
-                    sendCurrentPrompt();
-                    return true;
+            public void onClick(View v) {
+                String text = inputMessage.getText().toString().trim();
+                if (!text.isEmpty()) {
+                    sendPrompt(text, prefs.getReplyMode());
+                }
+            }
+        });
+
+        inputMessage.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_SEND
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                    String text = inputMessage.getText().toString().trim();
+                    if (!text.isEmpty()) {
+                        sendPrompt(text, prefs.getReplyMode());
+                        return true;
+                    }
                 }
                 return false;
+            }
+        });
+
+        chatList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                ChatMessage msg = chatAdapter.getItem(position);
+                if (msg != null && msg.isVoice()) {
+                    chatAdapter.toggleVoicePlayback(msg);
+                }
             }
         });
     }
@@ -126,167 +162,154 @@ public class MainActivity extends Activity implements CallSessionManager.Callbac
     @Override
     protected void onResume() {
         super.onResume();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        currentMode = prefs.getString(KEY_MODE, currentMode);
         updateModeBadge();
-        loadMessages();
+        refreshMessages();
+    }
+
+    @Override
+    protected void onDestroy() {
+        chatAdapter.stopPlayback();
+        callSessionManager.release();
+        super.onDestroy();
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            startActivity(new Intent(this, SettingsActivity.class));
+            openSettings();
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_POUND && !etPrompt.hasFocus()) {
-            toggleMode();
-            return true;
+        if (keyCode == KeyEvent.KEYCODE_POUND) {
+            // Allow '#' to quickly cycle DTMF/FSK/Voice when not typing text
+            if (!inputMessage.hasFocus() || inputMessage.getText().length() == 0) {
+                cycleReplyMode();
+                return true;
+            }
         }
         return super.onKeyDown(keyCode, event);
     }
 
-    private void toggleMode() {
-        currentMode = DtmfCodec.MODE_FSK.equals(currentMode)
-                ? DtmfCodec.MODE_VOICE
-                : DtmfCodec.MODE_FSK;
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .edit()
-                .putString(KEY_MODE, currentMode)
-                .apply();
+    private void openSettings() {
+        startActivity(new Intent(this, SettingsActivity.class));
+    }
+
+    private void cycleReplyMode() {
+        char current = prefs.getReplyMode();
+        char next;
+        if (current == DtmfCodec.MODE_DTMF_TEXT) {
+            next = DtmfCodec.MODE_FSK;
+        } else if (current == DtmfCodec.MODE_FSK) {
+            next = DtmfCodec.MODE_VOICE;
+        } else {
+            next = DtmfCodec.MODE_DTMF_TEXT;
+        }
+        prefs.setReplyMode(next);
         updateModeBadge();
         Toast.makeText(
                 this,
-                DtmfCodec.MODE_FSK.equals(currentMode) ? "מצב: טקסט FSK" : "מצב: הקלטה קולית",
-                Toast.LENGTH_SHORT
-        ).show();
+                getString(R.string.mode_switched_fmt, getModeLabel(next)),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private String getModeLabel(char mode) {
+        if (mode == DtmfCodec.MODE_FSK) {
+            return getString(R.string.mode_fsk);
+        }
+        if (mode == DtmfCodec.MODE_VOICE) {
+            return getString(R.string.mode_voice);
+        }
+        return getString(R.string.mode_dtmf);
     }
 
     private void updateModeBadge() {
-        if (DtmfCodec.MODE_FSK.equals(currentMode)) {
-            tvModeBadge.setText("FSK טקסט");
-            tvModeBadge.setTextColor(0xFFA8C7FA);
+        btnModeBadge.setText(getModeLabel(prefs.getReplyMode()));
+    }
+
+    private void refreshMessages() {
+        List<ChatMessage> list = dbHelper.getAllMessages();
+        chatAdapter.setMessages(list);
+        updateEmptyState();
+        if (!list.isEmpty()) {
+            chatList.setSelection(list.size() - 1);
+        }
+    }
+
+    private void updateEmptyState() {
+        boolean isEmpty = (chatAdapter.getCount() == 0);
+        emptyStateContainer.setVisibility(isEmpty ? View.VISIBLE : View.GONE);
+        chatList.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
+    }
+
+    private void sendPrompt(String promptText, char mode) {
+        if (callSessionManager.isSessionActive()) {
+            return;
+        }
+        chatAdapter.stopPlayback();
+
+        ChatMessage userMsg = dbHelper.insertMessage(ChatMessage.TYPE_USER, promptText, null, 0);
+        chatAdapter.addMessage(userMsg);
+        updateEmptyState();
+        chatList.setSelection(chatAdapter.getCount() - 1);
+        inputMessage.setText("");
+
+        callSessionManager.startCallSession(
+                prefs.getPhone(),
+                prefs.getExtensionPath(),
+                prefs.getInitialPauses(),
+                promptText,
+                mode,
+                prefs.getAudioSource());
+    }
+
+    @Override
+    public void onStateChanged(boolean active, String statusText) {
+        headerSparkle.setAnimating(active);
+        welcomeSparkle.setAnimating(active);
+        statusSparkle.setAnimating(active);
+
+        if (active) {
+            statusBanner.setVisibility(View.VISIBLE);
+            txtStatus.setText(statusText);
+            btnRecord.setIconType(IconButtonView.ICON_STOP);
+            btnRecord.setContentDescription(getString(R.string.cd_stop_record));
         } else {
-            tvModeBadge.setText("קול");
-            tvModeBadge.setTextColor(0xFFC58AF9);
+            statusBanner.setVisibility(View.GONE);
+            btnRecord.setIconType(IconButtonView.ICON_MIC);
+            btnRecord.setContentDescription(getString(R.string.cd_record));
         }
-    }
-
-    private void loadMessages() {
-        messages.clear();
-        messages.addAll(dbHelper.getAllMessages());
-        adapter.notifyDataSetChanged();
-        emptyState.setVisibility(messages.isEmpty() ? View.VISIBLE : View.GONE);
-        lvChat.setVisibility(messages.isEmpty() ? View.GONE : View.VISIBLE);
-        if (!messages.isEmpty()) {
-            lvChat.setSelection(messages.size() - 1);
-        }
-    }
-
-    private void sendCurrentPrompt() {
-        if (callManager.isSessionActive()) {
-            Toast.makeText(this, "שיחה פעילה כרגע...", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        String text = etPrompt.getText().toString().trim();
-        if (text.length() == 0) {
-            return;
-        }
-
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String yemotPhone = prefs.getString(KEY_PHONE, "").trim();
-        String yemotExt = prefs.getString(KEY_EXT, "").trim();
-        int pauses = prefs.getInt(KEY_PAUSES, 2);
-        int audioSource = prefs.getInt(KEY_AUDIO_SOURCE, MediaRecorder.AudioSource.VOICE_CALL);
-
-        if (yemotPhone.length() == 0) {
-            Toast.makeText(this, "הגדר קודם מספר קו ימות המשיח בהגדרות", Toast.LENGTH_LONG).show();
-            startActivity(new Intent(this, SettingsActivity.class));
-            return;
-        }
-
-        stopAudioPlayback();
-        etPrompt.setText("");
-
-        dbHelper.insertMessage(ChatMessage.TYPE_USER, text, null, 0);
-        long pendingId = dbHelper.insertMessage(
-                ChatMessage.TYPE_GEMINI_STATUS,
-                "שולח הודעה ל-Gemini...",
-                null,
-                0
-        );
-        loadMessages();
-        headerSparkle.setAnimating(true);
-
-        callManager.startCallSession(
-                pendingId,
-                yemotPhone,
-                yemotExt,
-                pauses,
-                currentMode,
-                audioSource,
-                text
-        );
-    }
-
-    private void toggleAudioPlayback(ChatMessage msg) {
-        if (playingMsgId == msg.id) {
-            stopAudioPlayback();
-            return;
-        }
-        stopAudioPlayback();
-        try {
-            mediaPlayer = new MediaPlayer();
-            mediaPlayer.setDataSource(msg.audioPath);
-            mediaPlayer.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                @Override
-                public void onCompletion(MediaPlayer mp) {
-                    stopAudioPlayback();
-                }
-            });
-            mediaPlayer.prepare();
-            mediaPlayer.start();
-            playingMsgId = msg.id;
-            adapter.setPlayingMessageId(msg.id);
-        } catch (IOException e) {
-            Toast.makeText(this, "שגיאה בהשמעת ההקלטה", Toast.LENGTH_SHORT).show();
-            stopAudioPlayback();
-        }
-    }
-
-    private void stopAudioPlayback() {
-        if (mediaPlayer != null) {
-            try {
-                if (mediaPlayer.isPlaying()) {
-                    mediaPlayer.stop();
-                }
-            } catch (Exception ignored) {
-            }
-            mediaPlayer.release();
-            mediaPlayer = null;
-        }
-        playingMsgId = -1;
-        adapter.setPlayingMessageId(-1);
     }
 
     @Override
-    public void onStatusChanged(long pendingMessageId, String statusText) {
-        dbHelper.updateMessage(pendingMessageId, ChatMessage.TYPE_GEMINI_STATUS, statusText, null, 0);
-        loadMessages();
+    public void onRecordingTick(int elapsedSeconds) {
+        int mins = elapsedSeconds / 60;
+        int secs = elapsedSeconds % 60;
+        String formatted = mins + ":" + (secs < 10 ? "0" : "") + secs;
+        txtStatus.setText(getString(R.string.status_recording_fmt, formatted));
     }
 
     @Override
-    public void onReplyCompleted(long pendingMessageId, int finalType, String text, String audioPath, int durationSec) {
-        headerSparkle.setAnimating(false);
-        dbHelper.updateMessage(pendingMessageId, finalType, text, audioPath, durationSec);
-        loadMessages();
+    public void onTextDecoded(String decodedText, String backupWavPath, int durationSec) {
+        ChatMessage aiMsg = dbHelper.insertMessage(
+                ChatMessage.TYPE_AI_TEXT, decodedText, backupWavPath, durationSec);
+        chatAdapter.addMessage(aiMsg);
+        updateEmptyState();
+        chatList.setSelection(chatAdapter.getCount() - 1);
     }
 
     @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        stopAudioPlayback();
-        callManager.release();
-        dbHelper.close();
+    public void onVoiceRecorded(String wavPath, int durationSec, boolean isFallbackFromText) {
+        String label = isFallbackFromText
+                ? getString(R.string.status_audio_fallback)
+                : getString(R.string.voice_message_label);
+        ChatMessage voiceMsg = dbHelper.insertMessage(
+                ChatMessage.TYPE_AI_VOICE, label, wavPath, durationSec);
+        chatAdapter.addMessage(voiceMsg);
+        updateEmptyState();
+        chatList.setSelection(chatAdapter.getCount() - 1);
+    }
+
+    @Override
+    public void onSessionError(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 }

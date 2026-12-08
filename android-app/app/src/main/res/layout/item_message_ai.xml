@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ai_item_container"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_ai_item"
+    android:gravity="top"
+    android:layoutDirection="rtl"
+    android:orientation="horizontal"
+    android:paddingLeft="6dp"
+    android:paddingRight="4dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
+
+    <com.geminiqin.app.GeminiSparkleView
+        android:id="@+id/ai_sparkle"
+        android:layout_width="15dp"
+        android:layout_height="15dp"
+        android:layout_marginTop="2dp"
+        android:layout_marginEnd="6dp" />
+
+    <TextView
+        android:id="@+id/txt_ai_message"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="right"
+        android:lineSpacingExtra="2dp"
+        android:textColor="@color/gemini_text_primary"
+        android:textDirection="rtl"
+        android:textSize="13sp" />
+</LinearLayout>

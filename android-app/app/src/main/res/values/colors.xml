@@ -1,15 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Authentic Gemini Dark Mode Palette -->
+    <!-- Authentic Gemini Mobile Dark Palette -->
     <color name="gemini_bg">#131314</color>
     <color name="gemini_surface">#1E1F20</color>
+    <color name="gemini_surface_pressed">#2A2B2E</color>
     <color name="gemini_user_bubble">#282A2C</color>
-    <color name="gemini_input_bg">#1E1F20</color>
+    <color name="gemini_divider">#2C2D30</color>
+
     <color name="gemini_text_primary">#E3E3E3</color>
     <color name="gemini_text_secondary">#9AA0A6</color>
-    <color name="gemini_blue">#8AB4F8</color>
-    <color name="gemini_purple">#C58AF9</color>
+    <color name="gemini_text_hint">#7A8087</color>
+
+    <!-- Signature Gemini Gradient -->
+    <color name="gemini_blue">#4285F4</color>
+    <color name="gemini_purple">#9B72CB</color>
     <color name="gemini_coral">#D96570</color>
-    <color name="gemini_border">#333537</color>
+
+    <!-- D-Pad Focus Ring -->
     <color name="gemini_focus_ring">#8AB4F8</color>
+
+    <!-- Active Recording / Stop Accent -->
+    <color name="gemini_record_red">#EA4335</color>
+    <color name="gemini_record_red_dark">#B3261E</color>
 </resources>

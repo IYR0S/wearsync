@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: geminiqin-yemot-server
+    runtime: python
+    plan: free
+    rootDir: yemot_server
+    buildCommand: "python3 --version"
+    startCommand: "python3 server.py"
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: PUBLIC_BASE_URL
+        sync: false

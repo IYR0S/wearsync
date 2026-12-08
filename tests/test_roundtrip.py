@@ -1,127 +1,212 @@
-"""
-End-to-end automated verification suite for GeminiQin:
-  1. DTMF Hebrew + English + Digits + Punctuation encode/decode + checksum validation.
-  2. FSK Audio Modem roundtrip (Hebrew text -> 8kHz WAV -> GSM noise + clock jitter + attenuation -> Goertzel decode).
-  3. Live local HTTP webhook test against yemot_server/server.py (Step 1 read prompt, Step 2 Voice & FSK responses).
+"""End-to-end verification tests for GeminiQin.
+
+Covers:
+  1. Hebrew / English / Digits / Finals DTMF uplink encode/decode & checksum corruption rejection across all 3 modes.
+  2. Default dial string verification (0772224568,,1,1,,<PAYLOAD>#).
+  3. DTMF downlink WAV roundtrip under simulated GSM noise (attenuation + AWGN + random leading offset).
+  4. FSK downlink WAV roundtrip under simulated GSM noise (attenuation + AWGN + random leading offset).
+  5. Live local HTTP E2E test of /health and /yemot for Mode 1 (Voice), Mode 2 (FSK), and Mode 3 (DTMF Text).
 """
 
-import math
 import os
 import random
 import sys
 import tempfile
 import threading
-import time
+import unittest
 import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "yemot_server"))
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SERVER_DIR = os.path.join(ROOT_DIR, "yemot_server")
+if SERVER_DIR not in sys.path:
+    sys.path.insert(0, SERVER_DIR)
 
 import dtmf_codec
+import dtmf_modem
 import fsk_modem
 import server as yemot_server
 
 
-def test_dtmf_roundtrip():
-    cases = [
-        ("שלום ג'מיני, מה המצב?", dtmf_codec.MODE_FSK),
-        ("כמה זה 172 סמ באינצים?", dtmf_codec.MODE_VOICE),
-        ("real madrid vs barcelona 3-1!", dtmf_codec.MODE_FSK),
-        ("תסביר בקצרה מה זה fsk", dtmf_codec.MODE_FSK),
-    ]
-    for text, mode in cases:
-        encoded = dtmf_codec.encode(text, mode)
-        assert encoded.isdigit(), f"Non-digit DTMF: {encoded}"
-        dec_mode, dec_text = dtmf_codec.decode(f"*{encoded}#")
-        assert dec_mode == mode, f"Mode mismatch: {dec_mode} != {mode}"
-        assert dec_text == text.lower(), f"Text mismatch: {dec_text!r} != {text.lower()!r}"
-
-    # Verify checksum corruption detection
-    bad = dtmf_codec.encode("בדיקה", dtmf_codec.MODE_FSK)
-    corrupted = bad[:-1] + ("0" if bad[-1] != "0" else "1")
-    try:
-        dtmf_codec.decode(corrupted)
-        raise AssertionError("Corrupted DTMF checksum was not rejected!")
-    except ValueError:
-        pass
-    print("[PASS] DTMF Hebrew/English codec & checksum verification")
+def apply_gsm_channel(samples, seed=42, attenuation=0.45, noise_std=900.0):
+    """Simulate GSM voice channel: random leading offset + attenuation + AWGN."""
+    rng = random.Random(seed)
+    leading = [int(max(-32768, min(32767, rng.gauss(0, noise_std)))) for _ in range(rng.randint(37, 419))]
+    out = list(leading)
+    for s in samples:
+        noisy = s * attenuation + rng.gauss(0.0, noise_std)
+        out.append(max(-32768, min(32767, int(round(noisy)))))
+    return out
 
 
-def test_fsk_noisy_gsm_roundtrip():
-    messages = [
-        "שלום! אני ג'מיני על ה-Qin שלך.",
-        "172 סמ הם כ-5 רגל ו-7.7 אינץ. בהצלחה בהטבעה!",
-        "בדיקת עברית מלאה: אבגדהוזחטיכךלמםנןסעפףצץקרשת 0123456789",
-    ]
-    rng = random.Random(42)
+class TestDtmfUplinkCodec(unittest.TestCase):
+    def test_roundtrip_all_modes_hebrew_english_digits(self):
+        sample_text = "שלום עולם! 1234567890 abc xyz ךםןףץ?.,-"
+        for mode in dtmf_codec.VALID_MODES:
+            payload = dtmf_codec.encode(sample_text, mode=mode)
+            dec_mode, dec_text = dtmf_codec.decode(payload)
+            self.assertEqual(dec_mode, mode)
+            self.assertEqual(dec_text, sample_text)
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        for idx, msg in enumerate(messages):
-            wav_path = os.path.join(tmpdir, f"msg_{idx}.wav")
-            dur = fsk_modem.encode_to_wav(msg, wav_path)
+    def test_uppercase_normalized_to_lowercase(self):
+        payload = dtmf_codec.encode("Hello Gemini 2026!", mode=dtmf_codec.MODE_DTMF_TEXT)
+        mode, text = dtmf_codec.decode(payload)
+        self.assertEqual(mode, dtmf_codec.MODE_DTMF_TEXT)
+        self.assertEqual(text, "hello gemini 2026!")
 
-            # 1. Clean WAV decode
-            clean_decoded = fsk_modem.decode_from_wav(wav_path)
-            assert clean_decoded == msg, f"Clean decode failed: {clean_decoded!r} != {msg!r}"
+    def test_checksum_corruption_rejected(self):
+        for mode in dtmf_codec.VALID_MODES:
+            payload = dtmf_codec.encode("בדיקת תקינות 42", mode=mode)
+            # Flip the last digit of checksum
+            bad_last = str((int(payload[-1]) + 1) % 10)
+            corrupted = payload[:-1] + bad_last
+            with self.assertRaises(ValueError):
+                dtmf_codec.decode(corrupted)
+            # Flip a body digit
+            bad_mid = str((int(payload[2]) + 1) % 10)
+            corrupted_body = payload[:2] + bad_mid + payload[3:]
+            with self.assertRaises(ValueError):
+                dtmf_codec.decode(corrupted_body)
 
-            # 2. Simulated noisy GSM channel: random leading offset + attenuation + AWGN noise
-            pcm = fsk_modem.encode_to_pcm(msg, amplitude=0.55)
-            lead_garbage = [rng.randint(-800, 800) for _ in range(rng.randint(37, 293))]
-            noisy = lead_garbage + [
-                max(-32767, min(32767, int(s * 0.6 + rng.gauss(0, 1400))))
-                for s in pcm
-            ]
-            noisy_decoded = fsk_modem.decode_from_pcm(noisy)
-            assert noisy_decoded == msg, f"Noisy GSM decode failed: {noisy_decoded!r} != {msg!r}"
-            print(f"[PASS] FSK roundtrip #{idx + 1} ({len(msg)} chars, {dur:.1f}s WAV, survived GSM noise + offset)")
+    def test_default_dial_string(self):
+        dial = dtmf_codec.build_dial_string("0772224568", "1,1", 2, "שלום", dtmf_codec.MODE_DTMF_TEXT)
+        self.assertTrue(dial.startswith("0772224568,,1,1,,3"))
+        self.assertTrue(dial.endswith("#"))
+        payload = dial.split(",,")[-1][:-1]
+        mode, text = dtmf_codec.decode(payload)
+        self.assertEqual(mode, dtmf_codec.MODE_DTMF_TEXT)
+        self.assertEqual(text, "שלום")
 
 
-def test_yemot_webhook_server():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), yemot_server.YemotHandler)
-    port = httpd.server_address[1]
-    yemot_server.PUBLIC_BASE_URL = f"http://127.0.0.1:{port}"
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    try:
-        # Step 1: Initial call -> expects Yemot read=... DTMF prompt
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/yemot?ApiPhone=0501234567") as r:
-            step1 = r.read().decode("utf-8")
-        assert step1.startswith("read="), f"Unexpected Step 1 response: {step1}"
+class TestDownlinkModems(unittest.TestCase):
+    def test_dtmf_wav_roundtrip_under_gsm_noise(self):
+        msg = "שלום מ-Gemini! תשובה קצרה בעברית 2026, עם אותיות סופיות: ךםןףץ."
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = os.path.join(tmp, "dtmf_test.wav")
+            dtmf_modem.encode_to_wav(msg, wav_path)
+            clean_samples = fsk_modem.read_wav_file(wav_path)
 
-        # Step 2a: Voice mode
-        dtmf_voice = dtmf_codec.encode("שלום גמיני", dtmf_codec.MODE_VOICE)
-        url_voice = f"http://127.0.0.1:{port}/yemot?ApiPhone=0501234567&dtmf_msg={dtmf_voice}"
-        with urllib.request.urlopen(url_voice) as r:
-            resp_voice = r.read().decode("utf-8")
-        assert resp_voice.startswith("id_list_message=t-") and "hangup=yes" in resp_voice
+            # Clean decode
+            self.assertEqual(dtmf_modem.decode_from_wav(wav_path), msg)
 
-        # Step 2b: FSK Text mode -> fetch generated WAV and decode it back to Hebrew!
-        dtmf_fsk = dtmf_codec.encode("מה השעה", dtmf_codec.MODE_FSK)
-        url_fsk = f"http://127.0.0.1:{port}/yemot?ApiPhone=0501234567&dtmf_msg={dtmf_fsk}"
-        with urllib.request.urlopen(url_fsk) as r:
-            resp_fsk = r.read().decode("utf-8")
-        assert resp_fsk.startswith("id_list_message=f-http://"), f"Unexpected FSK resp: {resp_fsk}"
-        wav_url = resp_fsk.split("id_list_message=f-")[1].split("&")[0]
-        with urllib.request.urlopen(wav_url) as r:
-            wav_bytes = r.read()
+            # GSM noise decode across multiple seeds/offsets
+            for seed in (1, 7, 42, 99):
+                noisy = apply_gsm_channel(clean_samples, seed=seed, attenuation=0.42, noise_std=1100.0)
+                decoded = dtmf_modem.decode_from_samples(noisy)
+                self.assertEqual(decoded, msg, f"DTMF failed under GSM noise (seed={seed})")
+
+    def test_fsk_wav_roundtrip_under_gsm_noise(self):
+        msg = "שלום! בדיקת מודם FSK בעברית 12345 ךםןףץ."
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = os.path.join(tmp, "fsk_test.wav")
+            fsk_modem.encode_to_wav(msg, wav_path)
+            clean_samples = fsk_modem.read_wav_file(wav_path)
+
+            # Clean decode
+            self.assertEqual(fsk_modem.decode_from_wav(wav_path), msg)
+
+            # GSM noise decode across multiple seeds/offsets
+            for seed in (3, 19, 42, 77):
+                noisy = apply_gsm_channel(clean_samples, seed=seed, attenuation=0.40, noise_std=1000.0)
+                decoded = fsk_modem.decode_from_samples(noisy)
+                self.assertEqual(decoded, msg, f"FSK failed under GSM noise (seed={seed})")
+
+
+class TestYemotHttpE2E(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Force demo echo mode for deterministic offline E2E test
+        cls._prev_key = os.environ.pop("GEMINI_API_KEY", None)
+        cls._prev_base = os.environ.pop("PUBLIC_BASE_URL", None)
+        yemot_server.GEMINI_API_KEY = ""
+        yemot_server.PUBLIC_BASE_URL = ""
+
+        cls.httpd = yemot_server.create_server("127.0.0.1", 0)
+        cls.port = cls.httpd.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        if cls._prev_key is not None:
+            os.environ["GEMINI_API_KEY"] = cls._prev_key
+        if cls._prev_base is not None:
+            os.environ["PUBLIC_BASE_URL"] = cls._prev_base
+
+    def _get(self, path):
+        with urllib.request.urlopen(self.base_url + path, timeout=10) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+
+    def test_health(self):
+        status, _, body = self._get("/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body.decode("utf-8"), "OK")
+
+    def test_yemot_initial_prompt(self):
+        status, _, body = self._get("/yemot?ApiPhone=0501234567")
+        self.assertEqual(status, 200)
+        self.assertEqual(body.decode("utf-8"), "read=t- =dtmf_msg,no,240,5,15,No,no,no,,")
+
+    def test_yemot_mode1_voice(self):
+        payload = dtmf_codec.encode("מה שלומך", mode=dtmf_codec.MODE_VOICE)
+        status, _, body = self._get(f"/yemot?ApiPhone=0501234567&dtmf_msg={payload}")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertTrue(text.startswith("id_list_message=t-"), text)
+        self.assertTrue(text.endswith("&hangup=yes"), text)
+        self.assertIn("מה שלומך", text)
+
+    def test_yemot_mode2_fsk(self):
+        payload = dtmf_codec.encode("בדיקת FSK", mode=dtmf_codec.MODE_FSK)
+        status, _, body = self._get(f"/yemot?ApiPhone=0501234567&dtmf_msg={payload}")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertTrue(text.startswith("id_list_message=f-http://127.0.0.1:"), text)
+        self.assertTrue(text.endswith("&hangup=yes"), text)
+
+        audio_url = text[len("id_list_message=f-") : -len("&hangup=yes")]
+        parsed = urllib.parse.urlparse(audio_url)
+        a_status, ctype, wav_bytes = self._get(parsed.path)
+        self.assertEqual(a_status, 200)
+        self.assertIn("audio/wav", ctype)
+
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
             tf.write(wav_bytes)
-            tmp_wav = tf.name
+            wav_path = tf.name
         try:
-            decoded_reply = fsk_modem.decode_from_wav(tmp_wav)
-            assert decoded_reply is not None and "מה השעה" in decoded_reply, f"Bad decoded reply: {decoded_reply}"
+            decoded = fsk_modem.decode_from_wav(wav_path)
+            self.assertIsNotNone(decoded)
+            self.assertIn("בדיקת fsk", decoded.lower())
         finally:
-            os.remove(tmp_wav)
+            os.remove(wav_path)
 
-        print(f"[PASS] Yemot Webhook Voice + FSK E2E (decoded reply: {decoded_reply})")
-    finally:
-        httpd.shutdown()
+    def test_yemot_mode3_dtmf_text(self):
+        payload = dtmf_codec.encode("בדיקת DTMF בעברית", mode=dtmf_codec.MODE_DTMF_TEXT)
+        status, _, body = self._get(f"/yemot?ApiPhone=0501234567&dtmf_msg={payload}")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertTrue(text.startswith("id_list_message=f-http://127.0.0.1:"), text)
+        self.assertTrue(text.endswith("&hangup=yes"), text)
+
+        audio_url = text[len("id_list_message=f-") : -len("&hangup=yes")]
+        parsed = urllib.parse.urlparse(audio_url)
+        a_status, ctype, wav_bytes = self._get(parsed.path)
+        self.assertEqual(a_status, 200)
+        self.assertIn("audio/wav", ctype)
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tf.write(wav_bytes)
+            wav_path = tf.name
+        try:
+            decoded = dtmf_modem.decode_from_wav(wav_path)
+            self.assertIsNotNone(decoded)
+            self.assertIn("בדיקת dtmf בעברית", decoded.lower())
+        finally:
+            os.remove(wav_path)
 
 
 if __name__ == "__main__":
-    test_dtmf_roundtrip()
-    test_fsk_noisy_gsm_roundtrip()
-    test_yemot_webhook_server()
-    print("\nALL GEMINIQIN E2E TESTS PASSED!")
+    unittest.main(verbosity=2)

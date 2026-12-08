@@ -8,6 +8,7 @@ import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.telephony.PhoneStateListener;
 import android.telephony.TelephonyManager;
 
@@ -16,45 +17,76 @@ import java.io.IOException;
 import java.util.Arrays;
 
 /**
- * Coordinates the Yemot HaMashiach voice call lifecycle:
- *  1. Places ACTION_CALL with DTMF-encoded Hebrew prompt.
- *  2. Listens for CALL_STATE_OFFHOOK -> starts 8000 Hz 16-bit mono PCM capture
- *     trying VOICE_CALL -> VOICE_DOWNLINK -> VOICE_COMMUNICATION -> MIC.
- *  3. On CALL_STATE_IDLE -> stops capture, writes WAV backup, and if in FSK mode
- *     runs FskDemodulator.decode() on a background thread.
+ * Manages outbound Yemot HaMashiach voice calls, 8kHz PCM AudioRecord capture
+ * (with VOICE_CALL -> VOICE_DOWNLINK -> VOICE_COMMUNICATION -> MIC fallback),
+ * WAV backup saving, and DTMF/FSK demodulation with graceful voice fallback.
  */
-public class CallSessionManager {
+public final class CallSessionManager {
 
     public interface Callback {
-        void onStatusChanged(long pendingMessageId, String statusText);
-        void onReplyCompleted(long pendingMessageId, int finalType, String text, String audioPath, int durationSec);
+        void onStateChanged(boolean active, String statusText);
+        void onRecordingTick(int elapsedSeconds);
+        void onTextDecoded(String decodedText, String backupWavPath, int durationSec);
+        void onVoiceRecorded(String wavPath, int durationSec, boolean isFallbackFromText);
+        void onSessionError(String message);
     }
 
-    // Max 90 seconds of 8kHz mono PCM (~1.44 MB RAM — safe for Xiaomi Qin 1s+)
+    private static final int SAMPLE_RATE = 8000;
     private static final int MAX_RECORD_SECONDS = 90;
-    private static final int MAX_SAMPLES = FskDemodulator.SAMPLE_RATE * MAX_RECORD_SECONDS;
+    private static final int MAX_SAMPLES = SAMPLE_RATE * MAX_RECORD_SECONDS;
 
     private final Context appContext;
     private final TelephonyManager telephonyManager;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Handler mainHandler;
     private final Callback callback;
 
     private volatile boolean sessionActive = false;
-    private volatile boolean isRecording = false;
-    private volatile boolean sawOffhook = false;
+    private volatile boolean recording = false;
+    private volatile boolean seenOffhook = false;
+    private volatile char activeMode = DtmfCodec.MODE_DTMF_TEXT;
+    private volatile int preferredAudioSource = MediaRecorder.AudioSource.VOICE_CALL;
 
-    private long currentPendingMsgId = -1;
-    private String currentMode = DtmfCodec.MODE_FSK;
-    private int preferredAudioSource = MediaRecorder.AudioSource.VOICE_CALL;
-
-    private short[] pcmBuffer;
-    private int recordedSamples = 0;
+    private AudioRecord audioRecord;
     private Thread recordThread;
-    private PhoneStateListener phoneListener;
+    private short[] pcmBuffer;
+    private int pcmSampleCount = 0;
+    private long recordStartMs = 0L;
+    private PowerManager.WakeLock wakeLock;
+
+    private final PhoneStateListener phoneStateListener = new PhoneStateListener() {
+        @Override
+        public void onCallStateChanged(int state, String incomingNumber) {
+            if (!sessionActive) {
+                return;
+            }
+            if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
+                if (!seenOffhook) {
+                    seenOffhook = true;
+                    startAudioCapture();
+                }
+            } else if (state == TelephonyManager.CALL_STATE_IDLE) {
+                if (seenOffhook) {
+                    finalizeSession();
+                }
+            }
+        }
+    };
+
+    private final Runnable tickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (sessionActive && recording) {
+                int elapsed = (int) ((System.currentTimeMillis() - recordStartMs) / 1000L);
+                callback.onRecordingTick(elapsed);
+                mainHandler.postDelayed(this, 500L);
+            }
+        }
+    };
 
     public CallSessionManager(Context context, Callback callback) {
         this.appContext = context.getApplicationContext();
         this.telephonyManager = (TelephonyManager) appContext.getSystemService(Context.TELEPHONY_SERVICE);
+        this.mainHandler = new Handler(Looper.getMainLooper());
         this.callback = callback;
     }
 
@@ -63,265 +95,354 @@ public class CallSessionManager {
     }
 
     public void startCallSession(
-            long pendingMsgId,
-            String phoneNumber,
+            String phone,
             String extensionPath,
-            int pauseCount,
-            String mode,
-            int audioSource,
-            String promptText
-    ) {
+            int initialPauses,
+            String promptText,
+            char mode,
+            int audioSource) {
         if (sessionActive) {
             return;
         }
-        this.currentPendingMsgId = pendingMsgId;
-        this.currentMode = mode;
+        this.activeMode = mode;
         this.preferredAudioSource = audioSource;
         this.sessionActive = true;
-        this.sawOffhook = false;
-        this.recordedSamples = 0;
+        this.seenOffhook = false;
+        this.recording = false;
+        this.pcmSampleCount = 0;
 
-        String dtmfPayload = DtmfCodec.encode(promptText, mode);
-        String dialString = DtmfCodec.buildDialString(phoneNumber, extensionPath, pauseCount, dtmfPayload);
+        acquireWakeLock();
+        if (telephonyManager != null) {
+            telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE);
+        }
 
-        registerPhoneListener();
-        postStatus("מחייג לקו ימות המשיח...");
+        final String dialString = DtmfCodec.buildDialString(
+                phone, extensionPath, initialPauses, promptText, mode);
+
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                callback.onStateChanged(true, appContext.getString(R.string.status_dialing));
+            }
+        });
 
         try {
-            Intent callIntent = new Intent(Intent.ACTION_CALL);
-            callIntent.setData(Uri.parse("tel:" + Uri.encode(dialString)));
-            callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appContext.startActivity(callIntent);
-        } catch (SecurityException se) {
-            sessionActive = false;
-            unregisterPhoneListener();
-            postResult(ChatMessage.TYPE_GEMINI_TEXT, "חסרה הרשאת שיחה (CALL_PHONE).", null, 0);
+            // Uri.fromParts properly encodes '#' so Android ACTION_CALL dials the full DTMF payload
+            Uri callUri = Uri.fromParts("tel", dialString, null);
+            Intent intent = new Intent(Intent.ACTION_CALL, callUri);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            appContext.startActivity(intent);
         } catch (Exception e) {
+            cleanupListenerAndWakeLock();
             sessionActive = false;
-            unregisterPhoneListener();
-            postResult(ChatMessage.TYPE_GEMINI_TEXT, "שגיאה בהפעלת שיחה: " + e.getMessage(), null, 0);
+            final String err = appContext.getString(R.string.status_call_failed) + ": " + e.getMessage();
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    callback.onStateChanged(false, "");
+                    callback.onSessionError(err);
+                }
+            });
         }
     }
 
+    /**
+     * Allows the user to manually stop recording & finalize at any moment via the red Stop button.
+     */
     public void stopAndFinalizeManually() {
-        if (sessionActive && isRecording) {
-            finishCaptureAndProcess();
-        } else {
-            sessionActive = false;
-            unregisterPhoneListener();
+        if (!sessionActive) {
+            return;
         }
+        finalizeSession();
     }
 
     public void release() {
-        isRecording = false;
+        recording = false;
         sessionActive = false;
-        unregisterPhoneListener();
+        mainHandler.removeCallbacks(tickRunnable);
+        cleanupListenerAndWakeLock();
+        stopAudioRecordQuietly();
     }
 
-    private void registerPhoneListener() {
-        unregisterPhoneListener();
-        phoneListener = new PhoneStateListener() {
-            @Override
-            public void onCallStateChanged(int state, String incomingNumber) {
-                if (!sessionActive) {
-                    return;
-                }
-                if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
-                    if (!sawOffhook) {
-                        sawOffhook = true;
-                        startPcmCapture();
-                    }
-                } else if (state == TelephonyManager.CALL_STATE_IDLE) {
-                    if (sawOffhook) {
-                        finishCaptureAndProcess();
-                    }
-                }
-            }
-        };
-        telephonyManager.listen(phoneListener, PhoneStateListener.LISTEN_CALL_STATE);
-    }
-
-    private void unregisterPhoneListener() {
-        if (phoneListener != null) {
-            try {
-                telephonyManager.listen(phoneListener, PhoneStateListener.LISTEN_NONE);
-            } catch (Exception ignored) {
-            }
-            phoneListener = null;
+    private void startAudioCapture() {
+        if (recording) {
+            return;
         }
+        final int minBuf = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        final int readBufBytes = Math.max(minBuf, 1600);
+
+        AudioRecord rec = openAudioRecordWithFallback(readBufBytes);
+        if (rec == null) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    callback.onSessionError(appContext.getString(R.string.status_empty_recording));
+                }
+            });
+            return;
+        }
+
+        this.audioRecord = rec;
+        this.pcmBuffer = new short[SAMPLE_RATE * 16]; // grows dynamically up to MAX_SAMPLES
+        this.pcmSampleCount = 0;
+        this.recording = true;
+        this.recordStartMs = System.currentTimeMillis();
+
+        try {
+            rec.startRecording();
+        } catch (IllegalStateException e) {
+            recording = false;
+            stopAudioRecordQuietly();
+            return;
+        }
+
+        mainHandler.post(tickRunnable);
+
+        recordThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                short[] chunk = new short[800]; // 100ms chunks at 8kHz
+                while (recording) {
+                    AudioRecord currentRec = audioRecord;
+                    if (currentRec == null) {
+                        break;
+                    }
+                    int read = currentRec.read(chunk, 0, chunk.length);
+                    if (read > 0) {
+                        appendSamples(chunk, read);
+                        if (pcmSampleCount >= MAX_SAMPLES) {
+                            recording = false;
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    finalizeSession();
+                                }
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }, "GeminiQin-AudioRecord");
+        recordThread.start();
     }
 
-    private AudioRecord openBestAudioRecord(int minBufBytes) {
-        int[] sources = new int[]{
+    private AudioRecord openAudioRecordWithFallback(int bufferSizeBytes) {
+        int[] fallbackChain = new int[]{
                 preferredAudioSource,
                 MediaRecorder.AudioSource.VOICE_CALL,
                 MediaRecorder.AudioSource.VOICE_DOWNLINK,
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 MediaRecorder.AudioSource.MIC
         };
-        for (int src : sources) {
+
+        for (int i = 0; i < fallbackChain.length; i++) {
+            int source = fallbackChain[i];
+            // Skip duplicates already attempted
+            boolean alreadyTried = false;
+            for (int j = 0; j < i; j++) {
+                if (fallbackChain[j] == source) {
+                    alreadyTried = true;
+                    break;
+                }
+            }
+            if (alreadyTried) {
+                continue;
+            }
             try {
                 AudioRecord rec = new AudioRecord(
-                        src,
-                        FskDemodulator.SAMPLE_RATE,
+                        source,
+                        SAMPLE_RATE,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
-                        Math.max(minBufBytes * 2, 4096)
-                );
+                        bufferSizeBytes * 2);
                 if (rec.getState() == AudioRecord.STATE_INITIALIZED) {
                     return rec;
                 }
                 rec.release();
             } catch (Exception ignored) {
+                // Try next source in fallback chain
             }
         }
         return null;
     }
 
-    private void startPcmCapture() {
-        if (isRecording) {
+    private synchronized void appendSamples(short[] chunk, int count) {
+        if (pcmBuffer == null) {
             return;
         }
-        isRecording = true;
-        postStatus(DtmfCodec.MODE_FSK.equals(currentMode)
-                ? "מאזין לשידור טקסט (FSK)..."
-                : "מקליט תשובה קולית...");
-
-        recordThread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                int minBuf = AudioRecord.getMinBufferSize(
-                        FskDemodulator.SAMPLE_RATE,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT
-                );
-                AudioRecord recorder = openBestAudioRecord(minBuf);
-                if (recorder == null) {
-                    isRecording = false;
-                    sessionActive = false;
-                    unregisterPhoneListener();
-                    postResult(ChatMessage.TYPE_GEMINI_TEXT, "לא ניתן לפתוח הקלטת שיחה במכשיר.", null, 0);
-                    return;
-                }
-
-                pcmBuffer = new short[MAX_SAMPLES];
-                recordedSamples = 0;
-                short[] chunk = new short[1024];
-
-                try {
-                    recorder.startRecording();
-                    while (isRecording && recordedSamples < MAX_SAMPLES) {
-                        int read = recorder.read(chunk, 0, chunk.length);
-                        if (read > 0) {
-                            int copyLen = Math.min(read, MAX_SAMPLES - recordedSamples);
-                            System.arraycopy(chunk, 0, pcmBuffer, recordedSamples, copyLen);
-                            recordedSamples += copyLen;
-                        }
-                    }
-                } catch (Exception ignored) {
-                } finally {
-                    try {
-                        recorder.stop();
-                    } catch (Exception ignored) {
-                    }
-                    recorder.release();
-                }
+        int needed = pcmSampleCount + count;
+        if (needed > MAX_SAMPLES) {
+            count = MAX_SAMPLES - pcmSampleCount;
+            if (count <= 0) {
+                return;
             }
-        }, "GeminiQin-AudioCapture");
-        recordThread.start();
+            needed = pcmSampleCount + count;
+        }
+        if (needed > pcmBuffer.length) {
+            int newCap = Math.min(MAX_SAMPLES, Math.max(needed, pcmBuffer.length * 2));
+            pcmBuffer = Arrays.copyOf(pcmBuffer, newCap);
+        }
+        System.arraycopy(chunk, 0, pcmBuffer, pcmSampleCount, count);
+        pcmSampleCount += count;
     }
 
-    private void finishCaptureAndProcess() {
-        isRecording = false;
+    private void finalizeSession() {
+        if (!sessionActive) {
+            return;
+        }
         sessionActive = false;
-        unregisterPhoneListener();
+        recording = false;
+        mainHandler.removeCallbacks(tickRunnable);
+        cleanupListenerAndWakeLock();
 
-        final long msgId = currentPendingMsgId;
-        final String mode = currentMode;
+        final Thread worker = recordThread;
+        final char modeSnapshot = activeMode;
+
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                callback.onStateChanged(true, appContext.getString(R.string.status_decoding));
+            }
+        });
 
         new Thread(new Runnable() {
             @Override
             public void run() {
-                if (recordThread != null) {
+                stopAudioRecordQuietly();
+                if (worker != null) {
                     try {
-                        recordThread.join(1500);
+                        worker.join(1000L);
                     } catch (InterruptedException ignored) {
                     }
                 }
 
-                final int count = recordedSamples;
-                final short[] captured = (pcmBuffer != null && count > 0)
-                        ? Arrays.copyOf(pcmBuffer, count)
-                        : null;
-                pcmBuffer = null;
+                short[] samplesSnapshot;
+                int countSnapshot;
+                synchronized (CallSessionManager.this) {
+                    samplesSnapshot = pcmBuffer;
+                    countSnapshot = pcmSampleCount;
+                    pcmBuffer = null;
+                    pcmSampleCount = 0;
+                }
 
-                if (captured == null || count < FskDemodulator.SAMPLE_RATE / 2) {
-                    postResultFor(msgId, ChatMessage.TYPE_GEMINI_TEXT, "השיחה הסתיימה לפני שהתקבלה תשובה.", null, 0);
+                if (samplesSnapshot == null || countSnapshot < SAMPLE_RATE / 4) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            callback.onStateChanged(false, "");
+                            callback.onSessionError(appContext.getString(R.string.status_empty_recording));
+                        }
+                    });
                     return;
                 }
 
-                int durationSec = Math.max(1, count / FskDemodulator.SAMPLE_RATE);
-                File audioDir = new File(appContext.getFilesDir(), "voice_replies");
-                if (!audioDir.exists()) {
-                    audioDir.mkdirs();
-                }
-                File wavFile = new File(audioDir, "reply_" + System.currentTimeMillis() + ".wav");
+                final int durationSec = Math.max(1, Math.round(countSnapshot / (float) SAMPLE_RATE));
+                File recordingsDir = new File(appContext.getFilesDir(), "recordings");
+                File wavFile = new File(recordingsDir, "gemini_" + System.currentTimeMillis() + ".wav");
                 String savedPath = null;
                 try {
-                    FskDemodulator.writeWavFile(wavFile, captured, count);
+                    FskDemodulator.writeWavFile(wavFile, samplesSnapshot, countSnapshot, SAMPLE_RATE);
                     savedPath = wavFile.getAbsolutePath();
                 } catch (IOException ignored) {
                 }
+                final String finalWavPath = savedPath;
 
-                if (DtmfCodec.MODE_FSK.equals(mode)) {
-                    postStatusFor(msgId, "מפענח טקסט עברי מ-FSK...");
-                    String decoded = FskDemodulator.decode(captured, count);
-                    if (decoded != null && decoded.trim().length() > 0) {
-                        postResultFor(msgId, ChatMessage.TYPE_GEMINI_TEXT, decoded.trim(), savedPath, durationSec);
-                    } else {
-                        // Graceful fallback: keep the recorded audio bubble if GSM noise broke CRC
-                        postResultFor(
-                                msgId,
-                                ChatMessage.TYPE_GEMINI_VOICE,
-                                "פענוח FSK נכשל עקב רעש קו — נשמר כהקלטה",
-                                savedPath,
-                                durationSec
-                        );
+                // Voice mode: directly deliver playable voice recording
+                if (modeSnapshot == DtmfCodec.MODE_VOICE) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            callback.onStateChanged(false, "");
+                            if (finalWavPath != null) {
+                                callback.onVoiceRecorded(finalWavPath, durationSec, false);
+                            } else {
+                                callback.onSessionError(appContext.getString(R.string.status_empty_recording));
+                            }
+                        }
+                    });
+                    return;
+                }
+
+                // Text modes: run DTMF or FSK demodulator (with cross-check fallback)
+                String decoded = null;
+                if (modeSnapshot == DtmfCodec.MODE_DTMF_TEXT) {
+                    decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
+                    if (decoded == null) {
+                        decoded = FskDemodulator.decode(samplesSnapshot, countSnapshot);
                     }
-                } else {
-                    postResultFor(msgId, ChatMessage.TYPE_GEMINI_VOICE, "תשובה קולית מג'מיני", savedPath, durationSec);
+                } else if (modeSnapshot == DtmfCodec.MODE_FSK) {
+                    decoded = FskDemodulator.decode(samplesSnapshot, countSnapshot);
+                    if (decoded == null) {
+                        decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
+                    }
                 }
+
+                final String finalDecoded = decoded;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        callback.onStateChanged(false, "");
+                        if (finalDecoded != null && !finalDecoded.trim().isEmpty()) {
+                            callback.onTextDecoded(finalDecoded.trim(), finalWavPath, durationSec);
+                        } else if (finalWavPath != null) {
+                            // Graceful fallback to playable voice bubble if GSM noise corrupted CRC
+                            callback.onVoiceRecorded(finalWavPath, durationSec, true);
+                        } else {
+                            callback.onSessionError(appContext.getString(R.string.status_empty_recording));
+                        }
+                    }
+                });
             }
-        }, "GeminiQin-Decoder").start();
+        }, "GeminiQin-Decode").start();
     }
 
-    private void postStatus(final String status) {
-        postStatusFor(currentPendingMsgId, status);
-    }
-
-    private void postStatusFor(final long msgId, final String status) {
-        mainHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                if (callback != null) {
-                    callback.onStatusChanged(msgId, status);
+    private void stopAudioRecordQuietly() {
+        AudioRecord rec = audioRecord;
+        audioRecord = null;
+        if (rec != null) {
+            try {
+                if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop();
                 }
+            } catch (Exception ignored) {
             }
-        });
+            try {
+                rec.release();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
-    private void postResult(int type, String text, String audioPath, int durationSec) {
-        postResultFor(currentPendingMsgId, type, text, audioPath, durationSec);
+    private void acquireWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GeminiQin:CallSession");
+                wakeLock.acquire(120000L);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
-    private void postResultFor(final long msgId, final int type, final String text, final String audioPath, final int durationSec) {
-        mainHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                if (callback != null) {
-                    callback.onReplyCompleted(msgId, type, text, audioPath, durationSec);
+    private void cleanupListenerAndWakeLock() {
+        if (telephonyManager != null) {
+            try {
+                telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_NONE);
+            } catch (Exception ignored) {
+            }
+        }
+        if (wakeLock != null) {
+            try {
+                if (wakeLock.isHeld()) {
+                    wakeLock.release();
                 }
+            } catch (Exception ignored) {
             }
-        });
+            wakeLock = null;
+        }
     }
 }

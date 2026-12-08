@@ -1,0 +1,17 @@
+# Android / Gradle
+android-app/.gradle/
+android-app/local.properties
+android-app/build/
+android-app/app/build/
+*.apk
+*.ap_
+*.dex
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Temp / OS
+.DS_Store
+*.wav

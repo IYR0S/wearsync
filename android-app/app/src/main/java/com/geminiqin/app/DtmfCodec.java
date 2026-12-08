@@ -1,102 +1,155 @@
 package com.geminiqin.app;
 
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 
 /**
- * Bidirectional Hebrew/English/Digit <-> DTMF Codec.
- * Exact protocol mirror of yemot_server/dtmf_codec.py.
+ * DTMF Uplink Codec for GeminiQin.
  *
- * Frame format: <MODE_DIGIT><2-DIGIT_CHAR_CODES...><2-DIGIT_CHECKSUM>
- *   MODE_VOICE = '1' (Yemot TTS -> recorded as voice bubble on Qin)
- *   MODE_FSK   = '2' (Server FSK WAV -> decoded to Hebrew text bubble on Qin)
+ * Encodes Hebrew (א-ת including finals ךםןףץ), space, digits 0-9, lowercase
+ * English a-z, and punctuation into 2-digit DTMF codes (01..82), prefixed by
+ * mode digit ('1'=Voice, '2'=FSK, '3'=DTMF Text) and suffixed with a 2-digit
+ * checksum (sum of digits % 100).
+ *
+ * Exact protocol mirror of yemot_server/dtmf_codec.py.
  */
 public final class DtmfCodec {
 
-    public static final String MODE_VOICE = "1";
-    public static final String MODE_FSK = "2";
+    public static final String DEFAULT_PHONE = "0772224568";
+    public static final String DEFAULT_EXTENSION_PATH = "1,1";
+    public static final int DEFAULT_INITIAL_PAUSES = 2;
 
+    public static final char MODE_VOICE = '1';
+    public static final char MODE_FSK = '2';
+    public static final char MODE_DTMF_TEXT = '3';
+    public static final char DEFAULT_MODE = MODE_DTMF_TEXT;
+
+    private static final String CHARSET;
     private static final Map<Character, String> CHAR_TO_CODE = new HashMap<Character, String>();
     private static final Map<String, Character> CODE_TO_CHAR = new HashMap<String, Character>();
 
     static {
-        // Hebrew letters (01..27)
-        register('א', "01"); register('ב', "02"); register('ג', "03"); register('ד', "04");
-        register('ה', "05"); register('ו', "06"); register('ז', "07"); register('ח', "08");
-        register('ט', "09"); register('י', "10"); register('כ', "11"); register('ך', "12");
-        register('ל', "13"); register('מ', "14"); register('ם', "15"); register('נ', "16");
-        register('ן', "17"); register('ס', "18"); register('ע', "19"); register('פ', "20");
-        register('ף', "21"); register('צ', "22"); register('ץ', "23"); register('ק', "24");
-        register('ר', "25"); register('ש', "26"); register('ת', "27");
-
-        // Space & punctuation (28..39)
-        register(' ', "28"); register('.', "29"); register(',', "30"); register('?', "31");
-        register('!', "32"); register('-', "33"); register(':', "34"); register('\'', "35");
-        register('"', "36"); register('(', "37"); register(')', "38"); register('/', "39");
-
-        // Digits 0-9 (40..49)
-        for (int i = 0; i <= 9; i++) {
-            register((char) ('0' + i), String.format(Locale.US, "%02d", 40 + i));
+        StringBuilder sb = new StringBuilder(82);
+        // 27 Hebrew letters U+05D0..U+05EA (includes finals ךםןףץ)
+        for (int cp = 0x05D0; cp <= 0x05EA; cp++) {
+            sb.append((char) cp);
         }
+        sb.append(' ');
+        sb.append("0123456789");
+        sb.append("abcdefghijklmnopqrstuvwxyz");
+        sb.append(".,?!:;-'\"()/+=@%\n_");
+        CHARSET = sb.toString();
 
-        // Lowercase English a-z (50..75)
-        for (int i = 0; i < 26; i++) {
-            register((char) ('a' + i), String.format(Locale.US, "%02d", 50 + i));
+        for (int i = 0; i < CHARSET.length(); i++) {
+            char ch = CHARSET.charAt(i);
+            int codeNum = i + 1;
+            String code = (codeNum < 10 ? "0" : "") + codeNum;
+            CHAR_TO_CODE.put(ch, code);
+            CODE_TO_CHAR.put(code, ch);
         }
-
-        // Extra symbols (76..82)
-        register('+', "76"); register('=', "77"); register('%', "78"); register('@', "79");
-        register('\n', "80"); register('_', "81"); register('$', "82");
     }
 
-    private static void register(char ch, String code) {
-        CHAR_TO_CODE.put(ch, code);
-        CODE_TO_CHAR.put(code, ch);
+    private DtmfCodec() {
     }
 
-    private DtmfCodec() {}
-
-    public static String encode(String text, String mode) {
+    public static String normalizeText(String text) {
         if (text == null) {
-            text = "";
+            return "";
         }
-        String normalized = text.trim().toLowerCase(Locale.US);
-        StringBuilder sb = new StringBuilder();
-        sb.append(mode);
-
-        int checksum = Integer.parseInt(mode);
-        for (int i = 0; i < normalized.length(); i++) {
-            char ch = normalized.charAt(i);
-            String code = CHAR_TO_CODE.get(ch);
-            if (code == null) {
-                code = "28"; // fallback to space
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            switch (ch) {
+                case '\u05f3':
+                case '\u2018':
+                case '\u2019':
+                    out.append('\'');
+                    break;
+                case '\u05f4':
+                case '\u201c':
+                case '\u201d':
+                    out.append('"');
+                    break;
+                case '\u2013':
+                case '\u2014':
+                    out.append('-');
+                    break;
+                case '\r':
+                    break;
+                case '\t':
+                    out.append(' ');
+                    break;
+                default:
+                    if (ch >= 'A' && ch <= 'Z') {
+                        out.append((char) (ch - 'A' + 'a'));
+                    } else if (CHAR_TO_CODE.containsKey(ch)) {
+                        out.append(ch);
+                    }
+                    break;
             }
-            sb.append(code);
-            checksum = (checksum + Integer.parseInt(code)) % 100;
         }
-        sb.append(String.format(Locale.US, "%02d", checksum));
-        return sb.toString();
+        return out.toString();
     }
 
-    /**
-     * Builds the full dialer URI string with pauses (',') for Yemot HaMashiach.
-     * Example: "0771234567,,1,201020304#"
-     */
-    public static String buildDialString(String phoneNumber, String extensionPath, int pauseCount, String dtmfPayload) {
-        StringBuilder dial = new StringBuilder();
-        dial.append(phoneNumber.trim());
+    public static String computeChecksum(String digits) {
+        int sum = 0;
+        for (int i = 0; i < digits.length(); i++) {
+            sum += (digits.charAt(i) - '0');
+        }
+        int cs = sum % 100;
+        return (cs < 10 ? "0" : "") + cs;
+    }
 
-        int pauses = Math.max(1, Math.min(pauseCount, 6));
+    public static String encode(String text, char mode) {
+        if (mode != MODE_VOICE && mode != MODE_FSK && mode != MODE_DTMF_TEXT) {
+            throw new IllegalArgumentException("Invalid reply mode: " + mode);
+        }
+        String cleaned = normalizeText(text);
+        StringBuilder raw = new StringBuilder(1 + cleaned.length() * 2 + 2);
+        raw.append(mode);
+        for (int i = 0; i < cleaned.length(); i++) {
+            String code = CHAR_TO_CODE.get(cleaned.charAt(i));
+            if (code != null) {
+                raw.append(code);
+            }
+        }
+        String rawStr = raw.toString();
+        return rawStr + computeChecksum(rawStr);
+    }
+
+    public static String buildDialString(
+            String phone,
+            String extensionPath,
+            int initialPauses,
+            String text,
+            char mode) {
+        String cleanPhone = (phone == null || phone.trim().isEmpty())
+                ? DEFAULT_PHONE
+                : phone.trim();
+        String payload = encode(text, mode);
+
+        StringBuilder dial = new StringBuilder();
+        dial.append(cleanPhone);
+        int pauses = Math.max(0, initialPauses);
         for (int i = 0; i < pauses; i++) {
             dial.append(',');
         }
-        if (extensionPath != null && extensionPath.trim().length() > 0) {
-            dial.append(extensionPath.trim());
+        String ext = extensionPath == null ? "" : extensionPath.trim();
+        if (!ext.isEmpty()) {
+            dial.append(ext);
             dial.append(",,");
         }
-        dial.append(dtmfPayload);
+        dial.append(payload);
         dial.append('#');
         return dial.toString();
+    }
+
+    public static String buildDialUriString(
+            String phone,
+            String extensionPath,
+            int initialPauses,
+            String text,
+            char mode) {
+        return "tel:" + buildDialString(phone, extensionPath, initialPauses, text, mode);
     }
 }

@@ -3,23 +3,24 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="right"
+    android:layoutDirection="rtl"
     android:orientation="vertical"
-    android:paddingTop="3dp"
-    android:paddingBottom="3dp"
     android:paddingLeft="24dp"
-    android:paddingRight="2dp">
+    android:paddingRight="2dp"
+    android:paddingTop="2dp"
+    android:paddingBottom="2dp">
 
     <TextView
-        android:id="@+id/tv_user_text"
+        android:id="@+id/txt_user_message"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_user_bubble"
         android:gravity="right"
-        android:paddingLeft="10dp"
+        android:paddingLeft="11dp"
+        android:paddingRight="11dp"
         android:paddingTop="6dp"
-        android:paddingRight="10dp"
         android:paddingBottom="6dp"
         android:textColor="@color/gemini_text_primary"
         android:textDirection="rtl"
-        android:textSize="12sp" />
+        android:textSize="13sp" />
 </LinearLayout>

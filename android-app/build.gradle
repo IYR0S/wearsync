@@ -4,7 +4,6 @@ buildscript {
         mavenCentral()
     }
     dependencies {
-        // AGP 7.4.2 supports compileSdk 30, minSdk 19 (KitKat 4.4.4), and JDK 11/17 cleanly on GitHub Actions
         classpath 'com.android.tools.build:gradle:7.4.2'
     }
 }

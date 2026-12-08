@@ -1,98 +1,131 @@
-"""
-dtmf_codec.py - Bidirectional Hebrew/English/Digit <-> DTMF Codec
-Exact protocol mirror of Android DtmfCodec.java for Xiaomi Qin <-> Yemot HaMashiach.
+"""DTMF Uplink Codec for GeminiQin.
 
-Encoding format:
-  Each character maps to a 2-digit DTMF code (01..99).
-  Full frame: <MODE_DIGIT><PAYLOAD_DIGITS><2-DIGIT_CHECKSUM>
-  Where MODE_DIGIT is:
-    '1' = Voice reply (Yemot TTS recorded as voice bubble on Qin)
-    '2' = FSK Text reply (Audio-modem WAV decoded back to Hebrew text on Qin)
-  Checksum = (sum of all 2-digit code values) % 100, formatted as 2 digits.
+Encodes Hebrew, digits, lowercase English, and punctuation into 2-digit DTMF
+codes (01..82), prefixed with a 1-digit reply mode ('1'=Voice, '2'=FSK,
+'3'=DTMF Text) and suffixed with a 2-digit checksum (sum of digits % 100).
+
+Exact protocol mirror of android-app/app/src/main/java/com/geminiqin/app/DtmfCodec.java.
 """
 
 from typing import Tuple
 
-# 2-digit DTMF table (01..99)
-CHAR_TO_CODE = {
-    # Hebrew letters (01..27)
-    "א": "01", "ב": "02", "ג": "03", "ד": "04", "ה": "05",
-    "ו": "06", "ז": "07", "ח": "08", "ט": "09", "י": "10",
-    "כ": "11", "ך": "12", "ל": "13", "מ": "14", "ם": "15",
-    "נ": "16", "ן": "17", "ס": "18", "ע": "19", "פ": "20",
-    "ף": "21", "צ": "22", "ץ": "23", "ק": "24", "ר": "25",
-    "ש": "26", "ת": "27",
-    # Space & common punctuation (28..39)
-    " ": "28", ".": "29", ",": "30", "?": "31", "!": "32",
-    "-": "33", ":": "34", "'": "35", '"': "36", "(": "37",
-    ")": "38", "/": "39",
-    # Digits 0-9 (40..49)
-    "0": "40", "1": "41", "2": "42", "3": "43", "4": "44",
-    "5": "45", "6": "46", "7": "47", "8": "48", "9": "49",
-    # Lowercase English a-z (50..75)
-    "a": "50", "b": "51", "c": "52", "d": "53", "e": "54",
-    "f": "55", "g": "56", "h": "57", "i": "58", "j": "59",
-    "k": "60", "l": "61", "m": "62", "n": "63", "o": "64",
-    "p": "65", "q": "66", "r": "67", "s": "68", "t": "69",
-    "u": "70", "v": "71", "w": "72", "x": "73", "y": "74",
-    "z": "75",
-    # Extra symbols (76..82)
-    "+": "76", "=": "77", "%": "78", "@": "79", "\n": "80",
-    "_": "81", "$": "82",
-}
-
-CODE_TO_CHAR = {v: k for k, v in CHAR_TO_CODE.items()}
-
 MODE_VOICE = "1"
 MODE_FSK = "2"
+MODE_DTMF_TEXT = "3"
+
+VALID_MODES = (MODE_VOICE, MODE_FSK, MODE_DTMF_TEXT)
+
+# 27 Hebrew letters in Unicode order U+05D0..U+05EA (includes finals ךםןףץ)
+_HEBREW_CHARS = "".join(chr(c) for c in range(0x05D0, 0x05EB))
+_DIGITS = "0123456789"
+_ENGLISH = "abcdefghijklmnopqrstuvwxyz"
+_PUNCT = ".,?!:;-'\"()/+=@%\n_"
+
+# Index 0 -> code "01", ..., index 81 -> code "82"
+CHARSET = _HEBREW_CHARS + " " + _DIGITS + _ENGLISH + _PUNCT
+assert len(CHARSET) == 82, f"Expected 82 charset entries, got {len(CHARSET)}"
+
+_CHAR_TO_CODE = {ch: f"{idx + 1:02d}" for idx, ch in enumerate(CHARSET)}
+_CODE_TO_CHAR = {f"{idx + 1:02d}": ch for idx, ch in enumerate(CHARSET)}
+
+# Normalize common typography variants to supported ASCII punctuation
+_NORMALIZE_MAP = {
+    "\u05f3": "'",   # Hebrew geresh
+    "\u05f4": '"',   # Hebrew gershayim
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+    "\r": "",
+    "\t": " ",
+}
 
 
-def encode(text: str, mode: str = MODE_FSK) -> str:
-    """Encodes a Hebrew/English string into a DTMF digit string with mode prefix and checksum."""
-    if mode not in (MODE_VOICE, MODE_FSK):
-        raise ValueError(f"Unsupported mode: {mode}")
-
-    normalized = text.strip().lower()
-    codes = []
-    checksum = int(mode)
-    for ch in normalized:
-        code = CHAR_TO_CODE.get(ch)
-        if code is None:
-            # Replace unsupported chars with space to keep frame valid
-            code = CHAR_TO_CODE[" "]
-        codes.append(code)
-        checksum = (checksum + int(code)) % 100
-
-    return f"{mode}{''.join(codes)}{checksum:02d}"
+def normalize_text(text: str) -> str:
+    """Normalize input text for DTMF encoding (lowercase English, clean quotes)."""
+    out = []
+    for ch in text:
+        if ch in _NORMALIZE_MAP:
+            mapped = _NORMALIZE_MAP[ch]
+            if mapped:
+                out.append(mapped)
+        elif "A" <= ch <= "Z":
+            out.append(ch.lower())
+        elif ch in _CHAR_TO_CODE:
+            out.append(ch)
+        # Unsupported characters (niqqud, emojis, etc.) are silently dropped
+    return "".join(out)
 
 
-def decode(dtmf_digits: str) -> Tuple[str, str]:
+def compute_checksum(digits: str) -> str:
+    """Compute 2-digit checksum: sum of all digit values modulo 100."""
+    total = sum(ord(ch) - ord("0") for ch in digits)
+    return f"{total % 100:02d}"
+
+
+def encode(text: str, mode: str = MODE_DTMF_TEXT) -> str:
+    """Encode a message and mode into a DTMF digit payload with checksum."""
+    if mode not in VALID_MODES:
+        raise ValueError(f"Invalid mode {mode!r}; expected one of {VALID_MODES}")
+    cleaned = normalize_text(text)
+    body = "".join(_CHAR_TO_CODE[ch] for ch in cleaned)
+    raw = mode + body
+    return raw + compute_checksum(raw)
+
+
+def decode(payload: str) -> Tuple[str, str]:
+    """Decode and validate a DTMF digit payload into (mode, text).
+
+    Raises ValueError on malformed payload or checksum mismatch.
     """
-    Decodes a DTMF string back to (mode, text).
-    Strips any leading/trailing '*' or '#' or whitespace.
-    Raises ValueError if frame length or checksum is invalid.
-    """
-    cleaned = "".join(ch for ch in dtmf_digits if ch.isdigit())
-    if len(cleaned) < 5 or (len(cleaned) - 3) % 2 != 0:
-        raise ValueError(f"Invalid DTMF payload length: {len(cleaned)}")
+    if not payload:
+        raise ValueError("Empty DTMF payload")
 
-    mode = cleaned[0]
-    if mode not in (MODE_VOICE, MODE_FSK):
-        raise ValueError(f"Invalid mode digit: {mode}")
+    # Strip any trailing '#' or whitespace that telephony gateways may leave
+    cleaned = payload.strip().rstrip("#")
+    if len(cleaned) < 3:
+        raise ValueError(f"Payload too short: {len(cleaned)}")
+    if not cleaned.isdigit():
+        raise ValueError("Payload contains non-digit characters")
+    if (len(cleaned) - 3) % 2 != 0:
+        raise ValueError(f"Invalid payload length {len(cleaned)} (expected odd >= 3)")
 
-    payload = cleaned[1:-2]
-    expected_checksum = int(cleaned[-2:])
-
-    calc_checksum = int(mode)
-    chars = []
-    for i in range(0, len(payload), 2):
-        code = payload[i : i + 2]
-        calc_checksum = (calc_checksum + int(code)) % 100
-        chars.append(CODE_TO_CHAR.get(code, "?"))
-
-    if calc_checksum != expected_checksum:
+    raw = cleaned[:-2]
+    expected_cs = cleaned[-2:]
+    actual_cs = compute_checksum(raw)
+    if actual_cs != expected_cs:
         raise ValueError(
-            f"DTMF checksum mismatch: expected {expected_checksum:02d}, got {calc_checksum:02d}"
+            f"Checksum mismatch: expected {expected_cs}, computed {actual_cs}"
         )
 
+    mode = raw[0]
+    if mode not in VALID_MODES:
+        raise ValueError(f"Unknown mode digit: {mode!r}")
+
+    body = raw[1:]
+    chars = []
+    for i in range(0, len(body), 2):
+        code = body[i : i + 2]
+        if code not in _CODE_TO_CHAR:
+            raise ValueError(f"Invalid 2-digit character code: {code!r}")
+        chars.append(_CODE_TO_CHAR[code])
+
     return mode, "".join(chars)
+
+
+def build_dial_string(
+    phone: str,
+    extension_path: str,
+    initial_pauses: int,
+    text: str,
+    mode: str = MODE_DTMF_TEXT,
+) -> str:
+    """Build full dial string: <phone><pauses><ext>,,<payload>#."""
+    payload = encode(text, mode)
+    pauses = "," * max(0, initial_pauses)
+    ext = extension_path.strip()
+    if ext:
+        return f"{phone}{pauses}{ext},,{payload}#"
+    return f"{phone}{pauses}{payload}#"
