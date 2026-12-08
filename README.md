@@ -34,7 +34,18 @@
 
 ---
 
-## פריסת השרת ב-Render.com (חינם, ללא תלויות)
+## פריסת השרת ב-Cloudflare Workers (מומלץ — חינם, מהיר ולא נרדם לעולם)
+
+קובץ בודד ללא תלויות וללא KV/R2: [`cloudflare_worker/worker.js`](cloudflare_worker/worker.js).
+
+1. היכנס ל-[Cloudflare Dashboard](https://dash.cloudflare.com) → **Workers & Pages** → **Create** → **Create Worker** (למשל `geminiqin-yemot`).
+2. לחץ **Edit Code**, הדבק את כל התוכן של `cloudflare_worker/worker.js` ולחץ **Deploy**.
+3. ב-**Settings** → **Variables and Secrets** הוסף Secret בשם **`GEMINI_API_KEY`** עם מפתח Gemini שלך.
+4. כתובת ה-API שלך לימות המשיח היא: `https://<worker-name>.<subdomain>.workers.dev/yemot`.
+
+---
+
+## פריסת השרת ב-Render.com (חלופה ב-Python, ללא תלויות)
 
 1. העלה את הריפו ל-GitHub.
 2. היכנס ל-[Render.com](https://render.com) → **New +** → **Web Service** וחבר את הריפו.
@@ -56,11 +67,11 @@
 
 ```ini
 type=api
-api_link=https://YOUR-RENDER-APP.onrender.com/yemot
+api_link=https://YOUR-WORKER-OR-SERVER/yemot
 api_add_0=dtmf_msg
 ```
 
-> החלף את `YOUR-RENDER-APP.onrender.com` בכתובת האמיתית של השרת שלך ב-Render.
+> החלף את `YOUR-WORKER-OR-SERVER` בכתובת ה-Cloudflare Worker (או Render) שלך.
 
 ---
 
