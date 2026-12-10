@@ -276,7 +276,7 @@ function sanitizeForYemotTts(text) {
   return cleaned ? cleaned.slice(0, 400) : "לא התקבלה תשובה";
 }
 
-async function discoverFlashModel(apiKey) {
+async function discoverBestModel(apiKey) {
   try {
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
@@ -284,21 +284,28 @@ async function discoverFlashModel(apiKey) {
     if (!resp.ok) return null;
     const data = await resp.json();
     const list = (data && data.models) || [];
-    const usable = list.filter(
-      (m) =>
-        m &&
-        typeof m.name === "string" &&
-        Array.isArray(m.supportedGenerationMethods) &&
-        m.supportedGenerationMethods.includes("generateContent")
-    );
-    const flash = usable
+    const usable = list
+      .filter(
+        (m) =>
+          m &&
+          typeof m.name === "string" &&
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes("generateContent")
+      )
       .map((m) => m.name.replace(/^models\//, ""))
-      .filter((n) => n.includes("flash") && !n.includes("image") && !n.includes("audio") && !n.includes("tts"));
+      .filter((n) => !n.includes("image") && !n.includes("audio") && !n.includes("tts") && !n.includes("live"));
+
+    const g4 = usable.filter((n) => n.startsWith("gemini-4"));
+    if (g4.length > 0) {
+      if (g4.includes("gemini-4-hydrogen")) return "gemini-4-hydrogen";
+      return g4[0];
+    }
+    const flash = usable.filter((n) => n.includes("flash"));
     if (flash.length > 0) {
       flash.sort().reverse();
       return flash[0];
     }
-    return usable.length > 0 ? usable[0].name.replace(/^models\//, "") : null;
+    return usable.length > 0 ? usable[0] : null;
   } catch (_) {
     return null;
   }
@@ -308,16 +315,25 @@ async function tryGenerateWithModel(model, apiKey, sysPrompt, cleanPrompt, mode)
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const isGemini4 = model.startsWith("gemini-4");
+  const genConfig = isGemini4
+    ? {
+        maxOutputTokens: mode === MODE_VOICE ? 600 : 400,
+        thinkingConfig: { thinkingLevel: "LOW" },
+      }
+    : {
+        temperature: 0.7,
+        maxOutputTokens: mode === MODE_VOICE ? 200 : 120,
+      };
+
   const resp = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: sysPrompt }] },
       contents: [{ role: "user", parts: [{ text: cleanPrompt }] }],
-      generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: mode === MODE_VOICE ? 200 : 120,
-      },
+      generationConfig: genConfig,
     }),
   });
   if (!resp.ok) {
@@ -330,7 +346,13 @@ async function tryGenerateWithModel(model, apiKey, sysPrompt, cleanPrompt, mode)
   }
   const data = await resp.json();
   const parts = data?.candidates?.[0]?.content?.parts || [];
-  const reply = parts.map((p) => p.text || "").join("").replace(/[*_`#]/g, "").trim();
+  // Filter out internal thought parts on Gemini 4 models
+  const reply = parts
+    .filter((p) => !p.thought)
+    .map((p) => p.text || "")
+    .join("")
+    .replace(/[*_`#]/g, "")
+    .trim();
   if (reply) {
     return { ok: true, model, reply };
   }
@@ -353,11 +375,10 @@ async function callGeminiWithFallback(prompt, mode, env) {
   const sysPrompt = mode === MODE_VOICE ? SYSTEM_PROMPT_VOICE : SYSTEM_PROMPT_TEXT;
   const candidates = [
     preferredModel,
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-flash-latest",
-    "gemini-2.5-flash",
   ];
   const models = [];
   for (const m of candidates) {
@@ -370,7 +391,7 @@ async function callGeminiWithFallback(prompt, mode, env) {
       const res = await tryGenerateWithModel(model, apiKey, sysPrompt, cleanPrompt, mode);
       if (res.ok) return res;
       lastErr = res.error;
-      if (res.status === 404 || res.status === 429 || res.status >= 500) {
+      if (res.status === 404 || res.status === 429 || res.status === 403 || res.status >= 500) {
         continue;
       }
       break;
@@ -379,7 +400,7 @@ async function callGeminiWithFallback(prompt, mode, env) {
     }
   }
 
-  const discovered = await discoverFlashModel(apiKey);
+  const discovered = await discoverBestModel(apiKey);
   if (discovered && !models.includes(discovered)) {
     try {
       const res = await tryGenerateWithModel(discovered, apiKey, sysPrompt, cleanPrompt, mode);
