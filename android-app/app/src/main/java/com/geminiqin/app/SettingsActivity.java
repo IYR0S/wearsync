@@ -183,7 +183,7 @@ public final class SettingsActivity extends Activity {
         spinnerTheme.setSelection(prefs.isDarkMode() ? 0 : 1);
         editPhone.setText(prefs.getPhone());
         editExtension.setText(prefs.getExtensionPath());
-        editPauses.setText(String.valueOf(prefs.getInitialPauses()));
+        editPauses.setText(String.valueOf(prefs.getAdDelaySeconds()));
 
         char currentMode = prefs.getReplyMode();
         for (int i = 0; i < MODE_VALUES.length; i++) {
@@ -203,28 +203,26 @@ public final class SettingsActivity extends Activity {
     }
 
     private void updateDialPreview() {
-        String dial = DtmfCodec.buildDialString(
+        txtDialPreview.setText(getString(
+                R.string.settings_dial_preview_fmt,
                 prefs.getPhone(),
                 prefs.getExtensionPath(),
-                prefs.getInitialPauses(),
-                "שלום",
-                DtmfCodec.MODE_VOICE);
-        txtDialPreview.setText(getString(R.string.settings_dial_preview_fmt, dial));
+                prefs.getAdDelaySeconds()));
     }
 
     private void saveValues() {
         String phone = editPhone.getText().toString().trim();
         String ext = editExtension.getText().toString().trim();
-        int pauses = AppPrefs.DEFAULT_INITIAL_PAUSES;
+        int adDelaySec = AppPrefs.DEFAULT_AD_DELAY_SEC;
         try {
-            pauses = Integer.parseInt(editPauses.getText().toString().trim());
+            adDelaySec = Integer.parseInt(editPauses.getText().toString().trim());
         } catch (NumberFormatException ignored) {
         }
         int modeIdx = Math.max(0, Math.min(MODE_VALUES.length - 1, spinnerMode.getSelectedItemPosition()));
         int srcIdx = Math.max(0, Math.min(AUDIO_SOURCE_VALUES.length - 1, spinnerAudioSource.getSelectedItemPosition()));
         boolean darkMode = (spinnerTheme.getSelectedItemPosition() == 0);
 
-        prefs.saveAll(phone, ext, pauses, MODE_VALUES[modeIdx], AUDIO_SOURCE_VALUES[srcIdx], darkMode);
+        prefs.saveAll(phone, ext, adDelaySec, MODE_VALUES[modeIdx], AUDIO_SOURCE_VALUES[srcIdx], darkMode);
         Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show();
         finish();
     }

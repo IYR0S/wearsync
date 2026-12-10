@@ -149,7 +149,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="right"
-                android:text="@string/settings_pauses_label"
+                android:text="@string/settings_ad_delay_label"
                 android:textColor="@color/gemini_text_secondary"
                 android:textSize="11sp" />
 
