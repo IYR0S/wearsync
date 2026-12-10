@@ -3,7 +3,9 @@ package com.geminiqin.app;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.PixelFormat;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.os.Handler;
 import android.os.Looper;
 import android.telephony.TelephonyManager;
@@ -219,5 +221,158 @@ public final class StealthCallHelper {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    /**
+     * Transmits DTMF digits on an active call WITHOUT putting commas or long payloads in tel: URI
+     * (which Spreadtrum / Israeli VoLTE rejects with "Invalid number").
+     *
+     * 1. First tries hidden ROM ITelephony.sendDtmf(char) via reflection (100% silent if present).
+     * 2. Otherwise synthesizes crisp GSM-hardened ITU-T Q.23 pure-sine DTMF (130ms tone + 85ms gap,
+     *    +2.5dB high-band pre-emphasis) via AudioTrack, enabling speakerphone ONLY for the exact burst
+     *    and immediately silencing the line again afterward.
+     */
+    public void sendDtmfSequence(TelephonyManager tm, String digits) {
+        if (digits == null || digits.isEmpty()) {
+            return;
+        }
+        if (trySendDtmfViaITelephony(tm, digits)) {
+            return;
+        }
+        if (audioManager == null) {
+            return;
+        }
+
+        short[] pcm = synthDtmfSequencePcm(digits);
+        if (pcm.length == 0) {
+            return;
+        }
+
+        int prevMusicVol = -1;
+        AudioTrack track = null;
+        try {
+            audioManager.setSpeakerphoneOn(true);
+            int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            prevMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int targetVol = Math.max(1, (int) (maxVol * 0.88f));
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0);
+            Thread.sleep(160L);
+
+            int minBuf = AudioTrack.getMinBufferSize(
+                    8000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int bufBytes = Math.max(minBuf, pcm.length * 2);
+            track = new AudioTrack(
+                    AudioManager.STREAM_MUSIC,
+                    8000,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufBytes,
+                    AudioTrack.MODE_STATIC);
+            track.write(pcm, 0, pcm.length);
+            track.play();
+
+            long durMs = (pcm.length * 1000L) / 8000L + 180L;
+            Thread.sleep(durMs);
+        } catch (Throwable ignored) {
+        } finally {
+            if (track != null) {
+                try {
+                    track.stop();
+                    track.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                if (prevMusicVol >= 0) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, prevMusicVol, 0);
+                }
+                if (audioMuted) {
+                    audioManager.setSpeakerphoneOn(false);
+                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static boolean trySendDtmfViaITelephony(TelephonyManager tm, String digits) {
+        if (tm == null) return false;
+        try {
+            Method getITelephony = tm.getClass().getDeclaredMethod("getITelephony");
+            getITelephony.setAccessible(true);
+            Object iTel = getITelephony.invoke(tm);
+            if (iTel == null) return false;
+            Method sendDtmf = iTel.getClass().getDeclaredMethod("sendDtmf", char.class);
+            sendDtmf.setAccessible(true);
+            for (int i = 0; i < digits.length(); i++) {
+                char c = digits.charAt(i);
+                if (c == ',') {
+                    Thread.sleep(1500L);
+                    continue;
+                }
+                if ((c >= '0' && c <= '9') || c == '*' || c == '#') {
+                    sendDtmf.invoke(iTel, c);
+                    Thread.sleep(180L);
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static short[] synthDtmfSequencePcm(String digits) {
+        final int sr = 8000;
+        final int toneSamples = 1040; // 130ms
+        final int gapSamples = 680;   // 85ms
+        final int rampSamples = 24;   // 3ms
+        final int leadPad = 400;      // 50ms
+        final double[] rowFreqs = {697.0, 770.0, 852.0, 941.0};
+        final double[] colFreqs = {1209.0, 1336.0, 1477.0, 1633.0};
+        final char[][] grid = {
+                {'1', '2', '3', 'A'},
+                {'4', '5', '6', 'B'},
+                {'7', '8', '9', 'C'},
+                {'*', '0', '#', 'D'}
+        };
+
+        int count = 0;
+        for (int i = 0; i < digits.length(); i++) {
+            char c = digits.charAt(i);
+            if ((c >= '0' && c <= '9') || c == '*' || c == '#' || (c >= 'A' && c <= 'D')) {
+                count++;
+            }
+        }
+        if (count == 0) return new short[0];
+
+        short[] out = new short[leadPad + count * (toneSamples + gapSamples) + leadPad];
+        int pos = leadPad;
+        final double ampRow = 0.36 * 32767.0;
+        final double ampCol = 0.48 * 32767.0; // +2.5 dB pre-emphasis for GSM AMR-NB high-band
+
+        for (int i = 0; i < digits.length(); i++) {
+            char c = digits.charAt(i);
+            int rIdx = -1, cIdx = -1;
+            for (int r = 0; r < 4; r++) {
+                for (int col = 0; col < 4; col++) {
+                    if (grid[r][col] == c) {
+                        rIdx = r;
+                        cIdx = col;
+                    }
+                }
+            }
+            if (rIdx < 0) continue;
+            double wRow = 2.0 * Math.PI * rowFreqs[rIdx] / sr;
+            double wCol = 2.0 * Math.PI * colFreqs[cIdx] / sr;
+            for (int s = 0; s < toneSamples; s++) {
+                double env = 1.0;
+                if (s < rampSamples) env = s / (double) rampSamples;
+                else if (s >= toneSamples - rampSamples) env = (toneSamples - 1 - s) / (double) rampSamples;
+                double val = env * (ampRow * Math.sin(wRow * s) + ampCol * Math.sin(wCol * s));
+                out[pos + s] = (short) Math.max(-32768, Math.min(32767, Math.round(val)));
+            }
+            pos += toneSamples + gapSamples;
+        }
+        return out;
     }
 }

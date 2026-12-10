@@ -17,18 +17,19 @@ import java.io.IOException;
 import java.util.Arrays;
 
 /**
- * Wi-Fi-Like Stealth RFC-2833 Call Session Manager for Xiaomi Qin 1s+ (Android 4.4.4 KitKat).
+ * Pure-Number Stealth Call Session Manager for Xiaomi Qin 1s+ (Android 4.4.4 KitKat).
  *
- * Why v2.0 works where speakerphone ToneGenerator failed:
- *   - Uses real carrier-grade RFC-2833 post-dial DTMF via Android RIL:
- *       tel:0772224568,1,<adCommas>,1,,0099<PAYLOAD>   (ZERO '#' -> no USSD error!)
- *   - 100% immune to hardware Acoustic Echo Cancellation (AEC) and 100% SILENT!
- *   - StealthCallHelper hides the stock dialer (veil + REORDER_TO_FRONT), mutes earpiece
- *     (STREAM_VOICE_CALL = 0, speaker OFF), and calls ITelephony.endCall() the instant
- *     Gemini's DTMF text reply passes CRC-16 validation.
- *   - Adaptive Ad Cache: 1st call waits ~24s after pressing '1' for Yemot's commercial;
- *     follow-up messages within 14 minutes skip the ad (~10-15s total!), with automatic
- *     silent fallback retry if an unexpected ad plays.
+ * Key Fix (v2.1):
+ *   - ALWAYS dials ONLY pure digits via Uri.fromParts("tel", cleanPhone, null) — ZERO commas,
+ *     ZERO '#' -> NEVER triggers Spreadtrum/carrier "Invalid Number" ("מספר לא תקין")!
+ *   - Dual-Probe Ad + D*D Ready-Beacon Auto-Sync in ONE call:
+ *       1. t = 2.2s after OFFHOOK: sends first extension digit ('1').
+ *       2. t = 5.0s: probes second extension digit ('1') and listens for Yemot ready.wav (D*D).
+ *          - If no ad is playing (repeat call within 14 min): D*D arrives in ~2.5s -> sends immediately!
+ *          - If 23s Yemot ad IS playing: stays 100% silent until adDelaySec (24s), sends '1' again,
+ *            waits for D*D, then sends 0099<PAYLOAD>!
+ *   - StealthCallHelper hides InCallUI, mutes earpiece during the ad and reply, and hangs up
+ *     silently via ITelephony.endCall() the instant Gemini's DTMF text passes CRC-16!
  */
 public final class CallSessionManager {
 
@@ -40,9 +41,8 @@ public final class CallSessionManager {
     }
 
     private static final int SAMPLE_RATE = 8000;
-    private static final int MAX_RECORD_SECONDS = 120;
+    private static final int MAX_RECORD_SECONDS = 125;
     private static final int MAX_SAMPLES = SAMPLE_RATE * MAX_RECORD_SECONDS;
-    private static final int LIVE_TAIL_SAMPLES = SAMPLE_RATE * 34;
 
     private final Context appContext;
     private final AppPrefs prefs;
@@ -56,19 +56,18 @@ public final class CallSessionManager {
     private volatile boolean recording = false;
     private volatile boolean seenOffhook = false;
     private volatile boolean replyDelivered = false;
-    private volatile boolean usedFastAdSkip = false;
-    private volatile boolean alreadyRetriedWithAd = false;
     private volatile boolean activeStealth = true;
     private volatile char activeMode = DtmfCodec.MODE_DTMF_TEXT;
     private volatile int preferredAudioSource = MediaRecorder.AudioSource.VOICE_CALL;
-    private volatile String lastPrompt = "";
-    private volatile String lastPhone = DtmfCodec.DEFAULT_PHONE;
-    private volatile String lastExt = DtmfCodec.DEFAULT_EXTENSION_PATH;
-    private volatile int lastFullAdDelaySec = AppPrefs.DEFAULT_AD_DELAY_SEC;
+    private volatile String activePrompt = "";
+    private volatile String activeFirstExt = "1";
+    private volatile String activeRestExt = "1";
+    private volatile int activeAdDelaySec = AppPrefs.DEFAULT_AD_DELAY_SEC;
+    private volatile int replyScanStartSample = 0;
 
     private AudioRecord audioRecord;
     private Thread recordThread;
-    private Thread pollThread;
+    private Thread workerThread;
     private short[] pcmBuffer;
     private int pcmSampleCount = 0;
     private long sessionStartMs = 0L;
@@ -123,9 +122,9 @@ public final class CallSessionManager {
                     stealthHelper.bringActivityToFront(MainActivity.class);
                 }
                 startAudioCapture();
-                startLiveDecoderLoop();
+                startSessionWorker();
             } else if (shouldFinalize) {
-                finalizeSession(false);
+                finalizeSession();
             }
         }
     };
@@ -156,34 +155,25 @@ public final class CallSessionManager {
             if (sessionActive) {
                 return;
             }
+            sessionActive = true;
+            seenOffhook = false;
+            recording = false;
+            replyDelivered = false;
+            pcmSampleCount = 0;
+            replyScanStartSample = 0;
+            sessionStartMs = System.currentTimeMillis();
         }
-        this.lastPhone = phone;
-        this.lastExt = extensionPath;
-        this.lastFullAdDelaySec = Math.max(2, fullAdDelaySec);
-        this.lastPrompt = (promptText == null) ? "" : promptText.trim();
+
+        String cleanPhone = sanitizePhoneDigits(phone);
+        if (cleanPhone.isEmpty()) {
+            cleanPhone = DtmfCodec.DEFAULT_PHONE;
+        }
+        parseExtensionPath(extensionPath);
+        this.activeAdDelaySec = Math.max(4, Math.min(60, fullAdDelaySec));
+        this.activePrompt = (promptText == null) ? "" : promptText.trim();
         this.activeMode = mode;
         this.preferredAudioSource = audioSource;
         this.activeStealth = stealthMode;
-        this.alreadyRetriedWithAd = false;
-
-        boolean fastSkip = prefs.canUseFastAdSkip();
-        int delayToUse = fastSkip ? AppPrefs.FAST_FOLLOWUP_DELAY_SEC : this.lastFullAdDelaySec;
-        launchAttempt(delayToUse, fastSkip, darkMode);
-    }
-
-    private void launchAttempt(int adDelaySec, boolean fastSkip, boolean darkMode) {
-        synchronized (stateLock) {
-            this.usedFastAdSkip = fastSkip;
-            this.sessionActive = true;
-            this.seenOffhook = false;
-            this.recording = false;
-            this.replyDelivered = false;
-            this.pcmSampleCount = 0;
-            this.sessionStartMs = System.currentTimeMillis();
-        }
-
-        String dialStr = DtmfCodec.buildStealthPostDialString(
-                lastPhone, lastExt, adDelaySec, lastPrompt, activeMode);
 
         acquireWakeLock();
         if (telephonyManager != null) {
@@ -202,8 +192,8 @@ public final class CallSessionManager {
         mainHandler.postDelayed(offhookWatchdog, 16000L);
 
         try {
-            // Pure digits + literal ',' pauses ONLY (ZERO '#' -> never triggers USSD "Call not sent")
-            Uri callUri = Uri.parse("tel:" + dialStr);
+            // PURE digits ONLY (no commas, no '#') -> NEVER "Invalid Number" on Spreadtrum/VoLTE!
+            Uri callUri = Uri.fromParts("tel", cleanPhone, null);
             Intent intent = new Intent(Intent.ACTION_CALL, callUri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             appContext.startActivity(intent);
@@ -220,78 +210,156 @@ public final class CallSessionManager {
         }
     }
 
-    private void startLiveDecoderLoop() {
-        pollThread = new Thread(new Runnable() {
+    private void startSessionWorker() {
+        workerThread = new Thread(new Runnable() {
             @Override
             public void run() {
-                // Max wait: adDelay + 70s for uplink + Gemini 4 HIGH thinking + DTMF reply
-                int expectedDelay = usedFastAdSkip ? AppPrefs.FAST_FOLLOWUP_DELAY_SEC : lastFullAdDelaySec;
-                long timeoutMs = (expectedDelay + 70L) * 1000L;
-                long deadline = System.currentTimeMillis() + timeoutMs;
+                try {
+                    // 1. Wait 2.2s for Yemot main menu to answer, then send first extension ('1')
+                    if (!sleepWhileActive(2200L)) return;
+                    if (activeStealth) stealthHelper.enforceMuteInCall();
 
-                while (sessionActive && !replyDelivered && System.currentTimeMillis() < deadline) {
-                    try {
-                        Thread.sleep(800L);
-                    } catch (InterruptedException e) {
-                        return;
+                    if (!activeFirstExt.isEmpty()) {
+                        stealthHelper.sendDtmfSequence(telephonyManager, activeFirstExt);
                     }
-                    if (!sessionActive || replyDelivered) {
-                        return;
+                    long afterFirstExtMs = System.currentTimeMillis();
+
+                    // 2. Dual-Probe Ad Handling:
+                    //    Probe second ext ('1') at +2.6s. If no Yemot ad is playing, D*D arrives in ~2.5s!
+                    boolean readyDetected = false;
+                    if (!activeRestExt.isEmpty()) {
+                        if (!sleepWhileActive(2600L)) return;
+                        int scanFrom = getSampleCount();
+                        stealthHelper.sendDtmfSequence(telephonyManager, activeRestExt);
+                        readyDetected = waitForReadyBeacon(scanFrom, 5200L);
+
+                        // If no D*D arrived, Yemot's 23s commercial is playing -> wait silently & send '1' again!
+                        if (!readyDetected && sessionActive && !replyDelivered) {
+                            long elapsedSinceFirst = System.currentTimeMillis() - afterFirstExtMs;
+                            long targetWaitMs = activeAdDelaySec * 1000L;
+                            long remainingMs = targetWaitMs - elapsedSinceFirst;
+                            if (remainingMs > 800L) {
+                                if (!sleepWhileActive(remainingMs)) return;
+                            }
+                            if (!sessionActive || replyDelivered) return;
+                            scanFrom = getSampleCount();
+                            stealthHelper.sendDtmfSequence(telephonyManager, activeRestExt);
+                            waitForReadyBeacon(scanFrom, 6500L);
+                        }
+                    } else {
+                        waitForReadyBeacon(getSampleCount(), 4500L);
                     }
+
+                    if (!sessionActive || replyDelivered) return;
+
+                    // 3. Send framed 0099<PAYLOAD> (Worker uses sec_wait=3 -> ZERO '#' needed!)
+                    if (!sleepWhileActive(350L)) return;
+                    String framedPayload = DtmfCodec.encodeFramed(activePrompt, activeMode);
+                    stealthHelper.sendDtmfSequence(telephonyManager, framedPayload);
+
+                    // Mark start of reply window right after our uplink finishes
+                    replyScanStartSample = getSampleCount();
                     if (activeStealth) {
                         stealthHelper.enforceMuteInCall();
                     }
 
-                    if (activeMode == DtmfCodec.MODE_VOICE) {
-                        continue;
-                    }
-
-                    String decoded = tryLiveDecode();
-                    if (decoded != null && !decoded.trim().isEmpty()) {
-                        synchronized (stateLock) {
-                            if (replyDelivered) {
-                                return;
-                            }
-                            replyDelivered = true;
+                    // 4. Live-poll downlink for Gemini's DTMF reply (CRC-16 validated)
+                    long deadline = System.currentTimeMillis() + 62000L;
+                    while (sessionActive && !replyDelivered && System.currentTimeMillis() < deadline) {
+                        if (!sleepWhileActive(650L)) return;
+                        if (activeStealth) {
+                            stealthHelper.enforceMuteInCall();
                         }
-                        prefs.markCallSucceeded();
-                        final String cleanReply = decoded.trim();
-                        final int durSec = Math.max(1, (int) ((System.currentTimeMillis() - sessionStartMs) / 1000L));
-
-                        // Hang up immediately and silently as soon as CRC-16 passes!
-                        StealthCallHelper.endCallSilently(telephonyManager);
-                        cleanupSessionState();
-
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                callback.onThinkingChanged(false, "");
-                                callback.onTextDecoded(cleanReply, null, durSec);
+                        if (activeMode == DtmfCodec.MODE_VOICE) {
+                            continue;
+                        }
+                        String decoded = tryDecodeReplyWindow();
+                        if (decoded != null && !decoded.trim().isEmpty()) {
+                            synchronized (stateLock) {
+                                if (replyDelivered) return;
+                                replyDelivered = true;
                             }
-                        });
-                        return;
-                    }
-                }
+                            prefs.markCallSucceeded();
+                            final String cleanReply = decoded.trim();
+                            final int durSec = Math.max(1, (int) ((System.currentTimeMillis() - sessionStartMs) / 1000L));
 
-                // Timed out before call hung up on its own -> silently hang up and finalize/retry
-                if (sessionActive && !replyDelivered) {
-                    StealthCallHelper.endCallSilently(telephonyManager);
-                    finalizeSession(true);
+                            StealthCallHelper.endCallSilently(telephonyManager);
+                            cleanupSessionState();
+
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    callback.onThinkingChanged(false, "");
+                                    callback.onTextDecoded(cleanReply, null, durSec);
+                                }
+                            });
+                            return;
+                        }
+                    }
+
+                    if (sessionActive && !replyDelivered) {
+                        StealthCallHelper.endCallSilently(telephonyManager);
+                        finalizeSession();
+                    }
+                } catch (Throwable ignored) {
                 }
             }
-        }, "GeminiQin-LiveDecode");
-        pollThread.start();
+        }, "GeminiQin-Session");
+        workerThread.start();
     }
 
-    private String tryLiveDecode() {
+    private boolean sleepWhileActive(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (sessionActive && !replyDelivered) {
+            long rem = end - System.currentTimeMillis();
+            if (rem <= 0) return true;
+            try {
+                Thread.sleep(Math.min(rem, 300L));
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean waitForReadyBeacon(int fromSample, long maxWaitMs) {
+        long deadline = System.currentTimeMillis() + maxWaitMs;
+        while (sessionActive && !replyDelivered && System.currentTimeMillis() < deadline) {
+            if (!sleepWhileActive(350L)) return false;
+            short[] snap;
+            synchronized (this) {
+                if (pcmBuffer == null || pcmSampleCount <= fromSample + 800) {
+                    continue;
+                }
+                int len = Math.min(pcmSampleCount - fromSample, SAMPLE_RATE * 6);
+                int start = pcmSampleCount - len;
+                snap = new short[len];
+                System.arraycopy(pcmBuffer, start, snap, 0, len);
+            }
+            if (DtmfDemodulator.containsReadyBeacon(snap, 0, snap.length)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private synchronized int getSampleCount() {
+        return pcmSampleCount;
+    }
+
+    private String tryDecodeReplyWindow() {
         short[] slice;
         int len;
         synchronized (this) {
-            if (pcmBuffer == null || pcmSampleCount < SAMPLE_RATE * 2) {
-                return null;
+            if (pcmBuffer == null) return null;
+            int start = Math.max(0, Math.min(replyScanStartSample, pcmSampleCount));
+            len = pcmSampleCount - start;
+            if (len < SAMPLE_RATE * 2) return null;
+            int maxTail = SAMPLE_RATE * 36;
+            if (len > maxTail) {
+                start = pcmSampleCount - maxTail;
+                len = maxTail;
             }
-            len = Math.min(pcmSampleCount, LIVE_TAIL_SAMPLES);
-            int start = pcmSampleCount - len;
             slice = new short[len];
             System.arraycopy(pcmBuffer, start, slice, 0, len);
         }
@@ -305,10 +373,8 @@ public final class CallSessionManager {
 
     public void cancelSession() {
         synchronized (stateLock) {
-            if (!sessionActive && !alreadyRetriedWithAd) {
-                return;
-            }
-            replyDelivered = true; // Prevent auto-retry on manual cancel
+            if (!sessionActive) return;
+            replyDelivered = true;
         }
         StealthCallHelper.endCallSilently(telephonyManager);
         cleanupSessionState();
@@ -328,10 +394,10 @@ public final class CallSessionManager {
             sessionActive = false;
             recording = false;
         }
-        if (pollThread != null && pollThread != Thread.currentThread()) {
-            pollThread.interrupt();
+        if (workerThread != null && workerThread != Thread.currentThread()) {
+            workerThread.interrupt();
         }
-        pollThread = null;
+        workerThread = null;
         cleanupListenerAndWakeLock();
         stopAudioRecordQuietly();
         synchronized (this) {
@@ -343,23 +409,18 @@ public final class CallSessionManager {
     }
 
     private void startAudioCapture() {
-        if (recording) {
-            return;
-        }
+        if (recording) return;
         final int minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT);
+                SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         final int readBufBytes = Math.max(minBuf, 1600);
-
         AudioRecord rec = openAudioRecordWithFallback(readBufBytes);
-        if (rec == null) {
-            return;
-        }
+        if (rec == null) return;
 
         this.audioRecord = rec;
-        this.pcmBuffer = new short[SAMPLE_RATE * 16];
-        this.pcmSampleCount = 0;
+        synchronized (this) {
+            this.pcmBuffer = new short[SAMPLE_RATE * 16];
+            this.pcmSampleCount = 0;
+        }
         this.recording = true;
 
         try {
@@ -376,9 +437,7 @@ public final class CallSessionManager {
                 short[] chunk = new short[800];
                 while (recording) {
                     AudioRecord currentRec = audioRecord;
-                    if (currentRec == null) {
-                        break;
-                    }
+                    if (currentRec == null) break;
                     int read = currentRec.read(chunk, 0, chunk.length);
                     if (read > 0) {
                         appendSamples(chunk, read);
@@ -401,26 +460,17 @@ public final class CallSessionManager {
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 MediaRecorder.AudioSource.MIC
         };
-
         for (int i = 0; i < fallbackChain.length; i++) {
             int source = fallbackChain[i];
-            boolean alreadyTried = false;
+            boolean dup = false;
             for (int j = 0; j < i; j++) {
-                if (fallbackChain[j] == source) {
-                    alreadyTried = true;
-                    break;
-                }
+                if (fallbackChain[j] == source) { dup = true; break; }
             }
-            if (alreadyTried) {
-                continue;
-            }
+            if (dup) continue;
             try {
                 AudioRecord rec = new AudioRecord(
-                        source,
-                        SAMPLE_RATE,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufferSizeBytes * 2);
+                        source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT, bufferSizeBytes * 2);
                 if (rec.getState() == AudioRecord.STATE_INITIALIZED) {
                     return rec;
                 }
@@ -432,15 +482,11 @@ public final class CallSessionManager {
     }
 
     private synchronized void appendSamples(short[] chunk, int count) {
-        if (pcmBuffer == null) {
-            return;
-        }
+        if (pcmBuffer == null) return;
         int needed = pcmSampleCount + count;
         if (needed > MAX_SAMPLES) {
             count = MAX_SAMPLES - pcmSampleCount;
-            if (count <= 0) {
-                return;
-            }
+            if (count <= 0) return;
             needed = pcmSampleCount + count;
         }
         if (needed > pcmBuffer.length) {
@@ -451,41 +497,38 @@ public final class CallSessionManager {
         pcmSampleCount += count;
     }
 
-    private void finalizeSession(final boolean fromTimeout) {
+    private void finalizeSession() {
         final boolean wasDelivered;
         final char modeSnapshot;
-        final boolean wasFastSkip;
-        final boolean canRetry;
+        final int scanStart;
         synchronized (stateLock) {
-            if (!sessionActive) {
-                return;
-            }
+            if (!sessionActive) return;
             wasDelivered = this.replyDelivered;
             modeSnapshot = this.activeMode;
-            wasFastSkip = this.usedFastAdSkip;
-            canRetry = wasFastSkip && !alreadyRetriedWithAd && modeSnapshot != DtmfCodec.MODE_VOICE && !wasDelivered;
+            scanStart = this.replyScanStartSample;
             sessionActive = false;
             recording = false;
         }
 
         mainHandler.removeCallbacks(offhookWatchdog);
-        if (pollThread != null && pollThread != Thread.currentThread()) {
-            pollThread.interrupt();
+        if (workerThread != null && workerThread != Thread.currentThread()) {
+            workerThread.interrupt();
         }
-        pollThread = null;
+        workerThread = null;
         cleanupListenerAndWakeLock();
         stealthHelper.dismissVeil();
         stealthHelper.restoreCallAudio();
 
-        final Thread worker = recordThread;
+        final Thread recWorker = recordThread;
         recordThread = null;
+
         new Thread(new Runnable() {
             @Override
             public void run() {
                 stopAudioRecordQuietly();
-                if (worker != null) {
+                if (recWorker != null) {
                     try {
-                        worker.join(800L);
+                        recWorker.join(800L);
                     } catch (InterruptedException ignored) {
                     }
                 }
@@ -504,9 +547,15 @@ public final class CallSessionManager {
                     return;
                 }
 
-                // Final full-buffer decode pass before giving up
                 if (modeSnapshot != DtmfCodec.MODE_VOICE && samplesSnapshot != null && countSnapshot >= SAMPLE_RATE) {
-                    String decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
+                    int start = Math.max(0, Math.min(scanStart, countSnapshot));
+                    int len = countSnapshot - start;
+                    String decoded = (len >= SAMPLE_RATE)
+                            ? DtmfDemodulator.decodeRange(samplesSnapshot, start, len)
+                            : null;
+                    if (decoded == null) {
+                        decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
+                    }
                     if (decoded == null) {
                         decoded = FskDemodulator.decode(samplesSnapshot, countSnapshot);
                     }
@@ -525,30 +574,6 @@ public final class CallSessionManager {
                     }
                 }
 
-                // Smart silent retry if we tried fast ad-skip and Yemot actually played an ad!
-                if (canRetry && !replyDelivered) {
-                    alreadyRetriedWithAd = true;
-                    prefs.clearAdCache();
-                    postThinking(true, appContext.getString(R.string.status_retrying));
-                    try {
-                        Thread.sleep(1500L);
-                    } catch (InterruptedException ignored) {
-                    }
-                    if (replyDelivered) {
-                        return;
-                    }
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!replyDelivered) {
-                                launchAttempt(lastFullAdDelaySec, false, prefs.isDarkMode());
-                            }
-                        }
-                    });
-                    return;
-                }
-
-                // Voice mode (or debug fallback if stealth OFF and audio captured)
                 if (modeSnapshot == DtmfCodec.MODE_VOICE && samplesSnapshot != null && countSnapshot >= SAMPLE_RATE / 2) {
                     final int durationSec = Math.max(1, Math.round(countSnapshot / (float) SAMPLE_RATE));
                     File recordingsDir = new File(appContext.getFilesDir(), "recordings");
@@ -572,7 +597,6 @@ public final class CallSessionManager {
                     return;
                 }
 
-                // Text mode couldn't decode: show clean Wi-Fi-style retry message (no phone jargon!)
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -582,6 +606,34 @@ public final class CallSessionManager {
                 });
             }
         }, "GeminiQin-Finalize").start();
+    }
+
+    private void parseExtensionPath(String extPath) {
+        String ext = (extPath == null || extPath.trim().isEmpty())
+                ? DtmfCodec.DEFAULT_EXTENSION_PATH : extPath.trim();
+        int commaIdx = ext.indexOf(',');
+        if (commaIdx > 0 && commaIdx < ext.length() - 1) {
+            activeFirstExt = ext.substring(0, commaIdx).trim();
+            activeRestExt = ext.substring(commaIdx + 1).trim();
+        } else if (ext.length() >= 2) {
+            activeFirstExt = ext.substring(0, 1);
+            activeRestExt = ext.substring(1);
+        } else {
+            activeFirstExt = ext;
+            activeRestExt = "";
+        }
+    }
+
+    private static String sanitizePhoneDigits(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ((c >= '0' && c <= '9') || c == '+' || c == '*') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private void postThinking(final boolean thinking, final String text) {

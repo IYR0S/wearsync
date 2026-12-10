@@ -15,19 +15,13 @@ import android.telephony.TelephonyManager;
 import java.util.Arrays;
 
 /**
- * Dual-Transport Silent Messaging Engine for QinChat (WhatsApp FSK).
+ * Dual-Transport Pure-Number Stealth Messaging Engine for QinChat (WhatsApp FSK).
  *
- * Transport 0 (Default — Recommended): Yemot Silent RFC-2833 Relay
- *   - Sends via tel:0772224568,1,<ad>,1,,0099<MODE_7_PAYLOAD> (ZERO '#' -> 100% silent, no AEC!).
- *   - Fetches via MODE_8 (also piggybacks unread messages on every SEND!).
- *   - Adaptive 14-minute ad-skip cache + automatic silent retry if unexpected ad plays.
- *
- * Transport 1: Direct Carrier Voicemail FSK
- *   - Sends straight to recipient's voicemail (0504118442 -> 151504118442, 0556736912 -> 151556736912)
- *     WITHOUT ringing their phone! Detects voicemail recording beep, transmits double-redundant
- *     1000/1800 Hz @ 32 baud BFSK burst, and hangs up silently.
- *   - Fetches from self voicemail (*151) automatically on carrier MWI or manual sync, decodes FSK,
- *     and posts a regular WhatsApp notification!
+ * Key Fix (v1.1):
+ *   - ALWAYS dials ONLY pure phone numbers via Uri.fromParts("tel", cleanPhone, null):
+ *       0772224568 (Yemot Relay), 151504118442 / 151556736912 (Direct Voicemail), or *151 (Self VM).
+ *     ZERO commas, ZERO '#' in tel: URI -> NEVER triggers "מספר לא תקין" on Spreadtrum/VoLTE!
+ *   - Uses dual-probe ad handling + D*D ready-beacon auto-sync + GSM-hardened AudioTrack DTMF/FSK.
  */
 public final class ChatTransportManager {
 
@@ -38,9 +32,8 @@ public final class ChatTransportManager {
     public static final String EXTRA_PEER_PHONE = "peer_phone";
 
     private static final int SAMPLE_RATE = 8000;
-    private static final int MAX_RECORD_SECONDS = 115;
+    private static final int MAX_RECORD_SECONDS = 125;
     private static final int MAX_SAMPLES = SAMPLE_RATE * MAX_RECORD_SECONDS;
-    private static final int LIVE_TAIL_SAMPLES = SAMPLE_RATE * 34;
 
     private static final int OP_NONE = 0;
     private static final int OP_YEMOT_SEND = 1;
@@ -80,15 +73,13 @@ public final class ChatTransportManager {
     private volatile boolean opCompleted = false;
     private volatile int currentOp = OP_NONE;
     private volatile boolean activeStealth = true;
-    private volatile boolean usedFastAdSkip = false;
-    private volatile boolean alreadyRetriedWithAd = false;
     private volatile String currentStatusText = "";
+    private volatile int replyScanStartSample = 0;
 
     private long activeMsgId = -1L;
     private String activePeerPhone = "";
     private String activeMsgBody = "";
     private Class<?> activeReturnActivity = null;
-    private boolean activeFromUi = true;
 
     private AudioRecord audioRecord;
     private Thread recordThread;
@@ -116,9 +107,7 @@ public final class ChatTransportManager {
             boolean shouldStart = false;
             boolean shouldFinalize = false;
             synchronized (stateLock) {
-                if (!busy) {
-                    return;
-                }
+                if (!busy) return;
                 if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
                     if (!seenOffhook) {
                         seenOffhook = true;
@@ -142,7 +131,7 @@ public final class ChatTransportManager {
                 startAudioCapture();
                 startOperationWorker();
             } else if (shouldFinalize) {
-                finalizeOperation(false);
+                finalizeOperation();
             }
         }
     };
@@ -173,16 +162,12 @@ public final class ChatTransportManager {
         int transport = prefs.getTransportMode();
 
         synchronized (stateLock) {
-            if (busy) {
-                return false;
-            }
+            if (busy) return false;
             busy = true;
             opCompleted = false;
-            alreadyRetriedWithAd = false;
             activePeerPhone = peer;
             activeMsgBody = body;
             activeReturnActivity = returnActivity;
-            activeFromUi = true;
             currentOp = (transport == ChatPrefs.TRANSPORT_VOICEMAIL_FSK) ? OP_VM_SEND : OP_YEMOT_SEND;
         }
 
@@ -196,17 +181,9 @@ public final class ChatTransportManager {
 
         if (currentOp == OP_VM_SEND) {
             String vmDial = VoicemailCalc.computeDirectVoicemailNumber(peer);
-            launchDial(vmDial, false, "שולח ב-FSK לתא קולי...");
+            launchPureDial(vmDial, "שולח ב-FSK לתא קולי...");
         } else {
-            boolean fastSkip = prefs.canUseFastAdSkip();
-            int delaySec = fastSkip ? ChatPrefs.FAST_AD_DELAY_SEC : prefs.getAdDelaySec();
-            String dialStr = DtmfCodec.buildStealthPostDialString(
-                    prefs.getYemotPhone(),
-                    prefs.getYemotExt(),
-                    delaySec,
-                    peer + "|" + body,
-                    DtmfCodec.MODE_P2P_SEND);
-            launchDial(dialStr, fastSkip, "שולח הודעה...");
+            launchPureDial(prefs.getYemotPhone(), "שולח הודעה...");
         }
         return true;
     }
@@ -218,33 +195,21 @@ public final class ChatTransportManager {
     public boolean checkInbox(boolean fromUi, Class<?> returnActivity) {
         int transport = prefs.getTransportMode();
         synchronized (stateLock) {
-            if (busy) {
-                return false;
-            }
+            if (busy) return false;
             busy = true;
             opCompleted = false;
-            alreadyRetriedWithAd = false;
             activeMsgId = -1L;
             activePeerPhone = "";
             activeMsgBody = "";
-            activeFromUi = fromUi;
             activeReturnActivity = fromUi ? returnActivity : null;
             currentOp = (transport == ChatPrefs.TRANSPORT_VOICEMAIL_FSK) ? OP_VM_FETCH : OP_YEMOT_FETCH;
         }
 
         if (currentOp == OP_VM_FETCH) {
             String selfVm = VoicemailCalc.computeSelfVoicemailNumber(prefs.getMyPhone());
-            launchDial(selfVm, false, "בודק תא קולי FSK...");
+            launchPureDial(selfVm, "בודק תא קולי FSK...");
         } else {
-            boolean fastSkip = prefs.canUseFastAdSkip();
-            int delaySec = fastSkip ? ChatPrefs.FAST_AD_DELAY_SEC : prefs.getAdDelaySec();
-            String dialStr = DtmfCodec.buildStealthPostDialString(
-                    prefs.getYemotPhone(),
-                    prefs.getYemotExt(),
-                    delaySec,
-                    prefs.getMyPhone(),
-                    DtmfCodec.MODE_P2P_FETCH);
-            launchDial(dialStr, fastSkip, "בודק הודעות חדשות...");
+            launchPureDial(prefs.getYemotPhone(), "בודק הודעות חדשות...");
         }
         return true;
     }
@@ -267,14 +232,19 @@ public final class ChatTransportManager {
         broadcastStatus(false, "");
     }
 
-    private void launchDial(String dialStr, boolean fastSkip, String statusLabel) {
+    private void launchPureDial(String pureNumber, String statusLabel) {
+        String dialNum = sanitizeDialNumber(pureNumber);
+        if (dialNum.isEmpty()) {
+            failActiveOperation("מספר יעד חסר");
+            return;
+        }
         synchronized (stateLock) {
             seenOffhook = false;
             recording = false;
             opCompleted = false;
-            usedFastAdSkip = fastSkip;
             activeStealth = prefs.isStealthMode();
             pcmSampleCount = 0;
+            replyScanStartSample = 0;
         }
 
         broadcastStatus(true, statusLabel);
@@ -292,7 +262,8 @@ public final class ChatTransportManager {
         mainHandler.postDelayed(offhookWatchdog, 16000L);
 
         try {
-            Uri callUri = Uri.parse("tel:" + dialStr);
+            // PURE digits (and '*' for *151) via Uri.fromParts -> NEVER "Invalid Number"!
+            Uri callUri = Uri.fromParts("tel", dialNum, null);
             Intent intent = new Intent(Intent.ACTION_CALL, callUri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             appContext.startActivity(intent);
@@ -311,7 +282,7 @@ public final class ChatTransportManager {
                 } else if (op == OP_VM_FETCH) {
                     runVoicemailFskFetchWorker();
                 } else {
-                    runYemotSilentWorker();
+                    runYemotRelayWorker(op);
                 }
             }
         }, "QinChat-Worker");
@@ -319,26 +290,81 @@ public final class ChatTransportManager {
     }
 
     /**
-     * Yemot Silent Relay Worker (Modes '7' Send & '8' Fetch):
-     * Polls tail PCM window with DtmfDemodulator every 800ms, hangs up the instant CRC-16 passes!
+     * Pure-Number Yemot Relay Worker (Modes '7' Send & '8' Fetch):
+     * Dual-probes ext 1,1 with D*D ready-beacon detection, sends framed 0099<PAYLOAD>,
+     * then polls live DTMF reply until CRC-16 passes!
      */
-    private void runYemotSilentWorker() {
-        int expectedDelay = usedFastAdSkip ? ChatPrefs.FAST_AD_DELAY_SEC : prefs.getAdDelaySec();
-        long timeoutMs = (expectedDelay + 62L) * 1000L;
-        long deadline = System.currentTimeMillis() + timeoutMs;
-
-        while (busy && !opCompleted && System.currentTimeMillis() < deadline) {
-            try {
-                Thread.sleep(800L);
-            } catch (InterruptedException e) {
-                return;
+    private void runYemotRelayWorker(int op) {
+        String ext = prefs.getYemotExt();
+        String firstExt = "1";
+        String restExt = "1";
+        if (ext != null && !ext.trim().isEmpty()) {
+            String trimmed = ext.trim();
+            int ci = trimmed.indexOf(',');
+            if (ci > 0 && ci < trimmed.length() - 1) {
+                firstExt = trimmed.substring(0, ci).trim();
+                restExt = trimmed.substring(ci + 1).trim();
+            } else if (trimmed.length() >= 2) {
+                firstExt = trimmed.substring(0, 1);
+                restExt = trimmed.substring(1);
+            } else {
+                firstExt = trimmed;
+                restExt = "";
             }
-            if (!busy || opCompleted) return;
+        }
+
+        if (!sleepWhileBusy(2200L)) return;
+        if (activeStealth) stealthHelper.enforceMuteInCall();
+
+        if (!firstExt.isEmpty()) {
+            stealthHelper.sendDtmfSequence(telephonyManager, firstExt);
+        }
+        long afterFirstMs = System.currentTimeMillis();
+
+        if (!restExt.isEmpty()) {
+            if (!sleepWhileBusy(2600L)) return;
+            int scanFrom = getSampleCount();
+            stealthHelper.sendDtmfSequence(telephonyManager, restExt);
+            boolean ready = waitForReadyBeacon(scanFrom, 5200L);
+
+            if (!ready && busy && !opCompleted) {
+                long elapsed = System.currentTimeMillis() - afterFirstMs;
+                long rem = (prefs.getAdDelaySec() * 1000L) - elapsed;
+                if (rem > 800L) {
+                    if (!sleepWhileBusy(rem)) return;
+                }
+                if (!busy || opCompleted) return;
+                scanFrom = getSampleCount();
+                stealthHelper.sendDtmfSequence(telephonyManager, restExt);
+                waitForReadyBeacon(scanFrom, 6500L);
+            }
+        } else {
+            waitForReadyBeacon(getSampleCount(), 4500L);
+        }
+
+        if (!busy || opCompleted) return;
+        if (!sleepWhileBusy(350L)) return;
+
+        String payload;
+        if (op == OP_YEMOT_SEND) {
+            payload = DtmfCodec.encodeFramed(activePeerPhone + "|" + activeMsgBody, DtmfCodec.MODE_P2P_SEND);
+        } else {
+            payload = DtmfCodec.encodeFramed(prefs.getMyPhone(), DtmfCodec.MODE_P2P_FETCH);
+        }
+        stealthHelper.sendDtmfSequence(telephonyManager, payload);
+
+        replyScanStartSample = getSampleCount();
+        if (activeStealth) {
+            stealthHelper.enforceMuteInCall();
+        }
+
+        long deadline = System.currentTimeMillis() + 55000L;
+        while (busy && !opCompleted && System.currentTimeMillis() < deadline) {
+            if (!sleepWhileBusy(650L)) return;
             if (activeStealth) {
                 stealthHelper.enforceMuteInCall();
             }
-
-            String decoded = tryDecodeTailDtmf();
+            String decoded = tryDecodeReplyDtmf();
             if (decoded != null && !decoded.trim().isEmpty()) {
                 handleYemotDecodedReply(decoded.trim());
                 return;
@@ -347,15 +373,10 @@ public final class ChatTransportManager {
 
         if (busy && !opCompleted) {
             StealthCallHelper.endCallSilently(telephonyManager);
-            finalizeOperation(true);
+            finalizeOperation();
         }
     }
 
-    /**
-     * Direct Voicemail FSK Send Worker:
-     * Listens silently for carrier voicemail recording beep (or greeting timeout),
-     * transmits double-redundant 1000/1800 Hz @ 32 baud FSK PCM burst, then hangs up cleanly!
-     */
     private void runVoicemailFskSendWorker() {
         int greetingMaxSec = prefs.getVoicemailGreetingSec();
         long startMs = System.currentTimeMillis();
@@ -364,18 +385,14 @@ public final class ChatTransportManager {
 
         while (busy && !opCompleted) {
             long elapsed = System.currentTimeMillis() - startMs;
-            if (elapsed >= maxWaitMs) {
-                break;
-            }
+            if (elapsed >= maxWaitMs) break;
             if (elapsed >= minWaitMs) {
                 short[] snap;
-                int count;
                 synchronized (stateLock) {
-                    count = pcmSampleCount;
-                    int win = Math.min(count, SAMPLE_RATE * 3);
+                    int win = Math.min(pcmSampleCount, SAMPLE_RATE * 3);
                     if (pcmBuffer != null && win >= 3200) {
                         snap = new short[win];
-                        System.arraycopy(pcmBuffer, count - win, snap, 0, win);
+                        System.arraycopy(pcmBuffer, pcmSampleCount - win, snap, 0, win);
                     } else {
                         snap = null;
                     }
@@ -384,18 +401,10 @@ public final class ChatTransportManager {
                     break;
                 }
             }
-            try {
-                Thread.sleep(300L);
-            } catch (InterruptedException e) {
-                return;
-            }
+            if (!sleepWhileBusy(300L)) return;
         }
 
-        if (!busy || opCompleted) {
-            return;
-        }
-
-        // Stop downlink capture while playing FSK uplink burst
+        if (!busy || opCompleted) return;
         recording = false;
         stopAudioRecordQuietly();
 
@@ -404,13 +413,8 @@ public final class ChatTransportManager {
         short[] fskPcm = FskModem.encodeToPcm(payload, true);
         stealthHelper.playFskBurst(fskPcm, 90);
 
-        if (!busy || opCompleted) {
-            return;
-        }
-        try {
-            Thread.sleep(450L);
-        } catch (InterruptedException ignored) {
-        }
+        if (!busy || opCompleted) return;
+        sleepWhileBusy(450L);
 
         long msgId;
         String peer;
@@ -430,35 +434,61 @@ public final class ChatTransportManager {
         broadcastStatus(false, "נשלח לתא קולי FSK ✓");
     }
 
-    /**
-     * Direct Voicemail FSK Fetch Worker (*151):
-     * Mutes earpiece, records voicemail playback, decodes 1000/1800 Hz (or legacy 1200/2200 Hz) FSK,
-     * saves message + posts WhatsApp notification, and hangs up silently!
-     */
     private void runVoicemailFskFetchWorker() {
         long deadline = System.currentTimeMillis() + 38000L;
-
         while (busy && !opCompleted && System.currentTimeMillis() < deadline) {
-            try {
-                Thread.sleep(900L);
-            } catch (InterruptedException e) {
-                return;
-            }
-            if (!busy || opCompleted) return;
+            if (!sleepWhileBusy(900L)) return;
             if (activeStealth) {
                 stealthHelper.enforceMuteInCall();
             }
-
             String decoded = tryDecodeTailFsk();
             if (decoded != null && !decoded.trim().isEmpty()) {
                 handleVoicemailFskDecoded(decoded.trim());
                 return;
             }
         }
-
         if (busy && !opCompleted) {
             StealthCallHelper.endCallSilently(telephonyManager);
-            finalizeOperation(true);
+            finalizeOperation();
+        }
+    }
+
+    private boolean sleepWhileBusy(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (busy && !opCompleted) {
+            long rem = end - System.currentTimeMillis();
+            if (rem <= 0) return true;
+            try {
+                Thread.sleep(Math.min(rem, 300L));
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean waitForReadyBeacon(int fromSample, long maxWaitMs) {
+        long deadline = System.currentTimeMillis() + maxWaitMs;
+        while (busy && !opCompleted && System.currentTimeMillis() < deadline) {
+            if (!sleepWhileBusy(350L)) return false;
+            short[] snap;
+            synchronized (stateLock) {
+                if (pcmBuffer == null || pcmSampleCount <= fromSample + 800) continue;
+                int len = Math.min(pcmSampleCount - fromSample, SAMPLE_RATE * 6);
+                int start = pcmSampleCount - len;
+                snap = new short[len];
+                System.arraycopy(pcmBuffer, start, snap, 0, len);
+            }
+            if (DtmfDemodulator.containsReadyBeacon(snap, 0, snap.length)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int getSampleCount() {
+        synchronized (stateLock) {
+            return pcmSampleCount;
         }
     }
 
@@ -473,30 +503,24 @@ public final class ChatTransportManager {
             msgId = activeMsgId;
             peer = activePeerPhone;
         }
-
         prefs.markYemotSuccess();
         StealthCallHelper.endCallSilently(telephonyManager);
         cleanupState();
+        processYemotReplyPayload(op, msgId, peer, reply);
+    }
 
+    private void processYemotReplyPayload(int op, long msgId, String peer, String reply) {
         String statusMsg = "";
         if (op == OP_YEMOT_SEND && msgId > 0) {
             db.updateMessageStatus(msgId, ChatDatabase.STATUS_DELIVERED);
             broadcastChatUpdated(peer);
             statusMsg = "נמסר ✓✓";
         }
-
         if (reply.startsWith("MSG|") || reply.startsWith("MSG+|")) {
             String rest = reply.startsWith("MSG+|") ? reply.substring(5) : reply.substring(4);
             int sep = rest.indexOf('|');
-            String fromPhone;
-            String msgText;
-            if (sep > 0) {
-                fromPhone = VoicemailCalc.normalizePhone(rest.substring(0, sep));
-                msgText = rest.substring(sep + 1).trim();
-            } else {
-                fromPhone = getOppositeDefaultPhone();
-                msgText = rest.trim();
-            }
+            String fromPhone = sep > 0 ? VoicemailCalc.normalizePhone(rest.substring(0, sep)) : getOppositeDefaultPhone();
+            String msgText = sep > 0 ? rest.substring(sep + 1).trim() : rest.trim();
             if (!msgText.isEmpty()) {
                 deliverIncomingMessage(fromPhone, msgText, ChatPrefs.TRANSPORT_YEMOT_SILENT);
                 statusMsg = "התקבלה הודעה חדשה!";
@@ -504,7 +528,6 @@ public final class ChatTransportManager {
         } else if ("EMPTY".equalsIgnoreCase(reply)) {
             statusMsg = "אין הודעות חדשות";
         }
-
         broadcastStatus(false, statusMsg);
     }
 
@@ -515,28 +538,18 @@ public final class ChatTransportManager {
         }
         StealthCallHelper.endCallSilently(telephonyManager);
         cleanupState();
+        processVoicemailPayload(payload);
+    }
 
+    private void processVoicemailPayload(String payload) {
         int sep = payload.indexOf('|');
-        String fromPhone;
-        String msgText;
-        if (sep > 0) {
-            fromPhone = VoicemailCalc.normalizePhone(payload.substring(0, sep));
-            msgText = payload.substring(sep + 1).trim();
-        } else {
-            fromPhone = getOppositeDefaultPhone();
-            msgText = payload.trim();
-        }
-        if (fromPhone.isEmpty()) {
-            fromPhone = getOppositeDefaultPhone();
-        }
+        String fromPhone = sep > 0 ? VoicemailCalc.normalizePhone(payload.substring(0, sep)) : getOppositeDefaultPhone();
+        String msgText = sep > 0 ? payload.substring(sep + 1).trim() : payload.trim();
+        if (fromPhone.isEmpty()) fromPhone = getOppositeDefaultPhone();
 
-        if (!msgText.isEmpty()) {
-            if (!db.isDuplicateIncoming(fromPhone, msgText, 10L * 60L * 1000L)) {
-                deliverIncomingMessage(fromPhone, msgText, ChatPrefs.TRANSPORT_VOICEMAIL_FSK);
-                broadcastStatus(false, "התקבלה הודעת FSK חדשה!");
-            } else {
-                broadcastStatus(false, "אין הודעות חדשות");
-            }
+        if (!msgText.isEmpty() && !db.isDuplicateIncoming(fromPhone, msgText, 10L * 60L * 1000L)) {
+            deliverIncomingMessage(fromPhone, msgText, ChatPrefs.TRANSPORT_VOICEMAIL_FSK);
+            broadcastStatus(false, "התקבלה הודעת FSK חדשה!");
         } else {
             broadcastStatus(false, "אין הודעות חדשות");
         }
@@ -544,9 +557,7 @@ public final class ChatTransportManager {
 
     private void deliverIncomingMessage(String rawFromPhone, String msgText, int transport) {
         String from = VoicemailCalc.normalizePhone(rawFromPhone);
-        if (from.isEmpty()) {
-            from = getOppositeDefaultPhone();
-        }
+        if (from.isEmpty()) from = getOppositeDefaultPhone();
         boolean viewingThisChat = from.equals(activeChatRoomPeer);
         db.insertIncoming(from, msgText, transport, viewingThisChat);
         broadcastChatUpdated(from);
@@ -565,13 +576,19 @@ public final class ChatTransportManager {
                 : VoicemailCalc.FRIEND_DEFAULT_PHONE;
     }
 
-    private String tryDecodeTailDtmf() {
+    private String tryDecodeReplyDtmf() {
         short[] slice;
         int len;
         synchronized (stateLock) {
-            if (pcmBuffer == null || pcmSampleCount < SAMPLE_RATE * 2) return null;
-            len = Math.min(pcmSampleCount, LIVE_TAIL_SAMPLES);
-            int start = pcmSampleCount - len;
+            if (pcmBuffer == null) return null;
+            int start = Math.max(0, Math.min(replyScanStartSample, pcmSampleCount));
+            len = pcmSampleCount - start;
+            if (len < SAMPLE_RATE * 2) return null;
+            int maxTail = SAMPLE_RATE * 34;
+            if (len > maxTail) {
+                start = pcmSampleCount - maxTail;
+                len = maxTail;
+            }
             slice = new short[len];
             System.arraycopy(pcmBuffer, start, slice, 0, len);
         }
@@ -591,12 +608,12 @@ public final class ChatTransportManager {
         return FskModem.decode(slice, len);
     }
 
-    private void finalizeOperation(boolean fromTimeout) {
+    private void finalizeOperation() {
         final int op;
         final long msgId;
         final String peer;
         final boolean wasCompleted;
-        final boolean canRetryAd;
+        final int scanStart;
 
         synchronized (stateLock) {
             if (!busy) return;
@@ -604,8 +621,7 @@ public final class ChatTransportManager {
             msgId = activeMsgId;
             peer = activePeerPhone;
             wasCompleted = opCompleted;
-            canRetryAd = (op == OP_YEMOT_SEND || op == OP_YEMOT_FETCH)
-                    && usedFastAdSkip && !alreadyRetriedWithAd && !wasCompleted;
+            scanStart = replyScanStartSample;
             busy = false;
             recording = false;
         }
@@ -642,65 +658,29 @@ public final class ChatTransportManager {
                     pcmSampleCount = 0;
                 }
 
-                if (wasCompleted) {
-                    return;
-                }
+                if (wasCompleted) return;
 
-                // Final full-buffer decode pass before concluding failure
                 if (samplesSnapshot != null && countSnapshot >= SAMPLE_RATE * 2) {
                     if (op == OP_YEMOT_SEND || op == OP_YEMOT_FETCH) {
-                        String decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
+                        int start = Math.max(0, Math.min(scanStart, countSnapshot));
+                        int len = countSnapshot - start;
+                        String decoded = (len >= SAMPLE_RATE)
+                                ? DtmfDemodulator.decodeRange(samplesSnapshot, start, len) : null;
+                        if (decoded == null) {
+                            decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
+                        }
                         if (decoded != null && !decoded.trim().isEmpty()) {
-                            handleFinalDecodedYemot(op, msgId, peer, decoded.trim());
+                            prefs.markYemotSuccess();
+                            processYemotReplyPayload(op, msgId, peer, decoded.trim());
                             return;
                         }
                     } else if (op == OP_VM_FETCH) {
                         String decoded = FskModem.decode(samplesSnapshot, countSnapshot);
                         if (decoded != null && !decoded.trim().isEmpty()) {
-                            handleFinalDecodedVm(decoded.trim());
+                            processVoicemailPayload(decoded.trim());
                             return;
                         }
                     }
-                }
-
-                // Smart silent retry if fast ad-skip missed due to unexpected Yemot commercial
-                if (canRetryAd && !opCompleted) {
-                    prefs.clearYemotCache();
-                    synchronized (stateLock) {
-                        alreadyRetriedWithAd = true;
-                        busy = true;
-                        currentOp = op;
-                    }
-                    broadcastStatus(true, "מסנכרן מחדש...");
-                    try {
-                        Thread.sleep(1500L);
-                    } catch (InterruptedException ignored) {
-                    }
-                    if (opCompleted) {
-                        synchronized (stateLock) { busy = false; }
-                        return;
-                    }
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (opCompleted || !busy) {
-                                return;
-                            }
-                            int fullAd = prefs.getAdDelaySec();
-                            if (op == OP_YEMOT_SEND) {
-                                String dialStr = DtmfCodec.buildStealthPostDialString(
-                                        prefs.getYemotPhone(), prefs.getYemotExt(), fullAd,
-                                        activePeerPhone + "|" + activeMsgBody, DtmfCodec.MODE_P2P_SEND);
-                                launchDial(dialStr, false, "שולח הודעה...");
-                            } else {
-                                String dialStr = DtmfCodec.buildStealthPostDialString(
-                                        prefs.getYemotPhone(), prefs.getYemotExt(), fullAd,
-                                        prefs.getMyPhone(), DtmfCodec.MODE_P2P_FETCH);
-                                launchDial(dialStr, false, "בודק הודעות חדשות...");
-                            }
-                        }
-                    });
-                    return;
                 }
 
                 if ((op == OP_YEMOT_SEND || op == OP_VM_SEND) && msgId > 0) {
@@ -712,41 +692,6 @@ public final class ChatTransportManager {
                 }
             }
         }, "QinChat-Finalize").start();
-    }
-
-    private void handleFinalDecodedYemot(int op, long msgId, String peer, String reply) {
-        prefs.markYemotSuccess();
-        String statusMsg = "";
-        if (op == OP_YEMOT_SEND && msgId > 0) {
-            db.updateMessageStatus(msgId, ChatDatabase.STATUS_DELIVERED);
-            broadcastChatUpdated(peer);
-            statusMsg = "נמסר ✓✓";
-        }
-        if (reply.startsWith("MSG|") || reply.startsWith("MSG+|")) {
-            String rest = reply.startsWith("MSG+|") ? reply.substring(5) : reply.substring(4);
-            int sep = rest.indexOf('|');
-            String fromPhone = sep > 0 ? VoicemailCalc.normalizePhone(rest.substring(0, sep)) : getOppositeDefaultPhone();
-            String msgText = sep > 0 ? rest.substring(sep + 1).trim() : rest.trim();
-            if (!msgText.isEmpty()) {
-                deliverIncomingMessage(fromPhone, msgText, ChatPrefs.TRANSPORT_YEMOT_SILENT);
-                statusMsg = "התקבלה הודעה חדשה!";
-            }
-        } else if ("EMPTY".equalsIgnoreCase(reply)) {
-            statusMsg = "אין הודעות חדשות";
-        }
-        broadcastStatus(false, statusMsg);
-    }
-
-    private void handleFinalDecodedVm(String payload) {
-        int sep = payload.indexOf('|');
-        String fromPhone = sep > 0 ? VoicemailCalc.normalizePhone(payload.substring(0, sep)) : getOppositeDefaultPhone();
-        String msgText = sep > 0 ? payload.substring(sep + 1).trim() : payload.trim();
-        if (!msgText.isEmpty() && !db.isDuplicateIncoming(fromPhone, msgText, 10L * 60L * 1000L)) {
-            deliverIncomingMessage(fromPhone, msgText, ChatPrefs.TRANSPORT_VOICEMAIL_FSK);
-            broadcastStatus(false, "התקבלה הודעת FSK חדשה!");
-        } else {
-            broadcastStatus(false, "אין הודעות חדשות");
-        }
     }
 
     private void failActiveOperation(String message) {
@@ -922,6 +867,18 @@ public final class ChatTransportManager {
             }
             wakeLock = null;
         }
+    }
+
+    private static String sanitizeDialNumber(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ((c >= '0' && c <= '9') || c == '*' || c == '+') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private void broadcastChatUpdated(final String peerPhone) {

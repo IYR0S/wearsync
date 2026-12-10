@@ -33,6 +33,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
     private CallSessionManager callSessionManager;
     private ChatAdapter chatAdapter;
     private ThemeHelper theme;
+    private long activeConversationId = -1L;
 
     private View rootMain;
     private GeminiSparkleView headerSparkle;
@@ -68,6 +69,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         dbHelper = new ChatDbHelper(this);
         callSessionManager = new CallSessionManager(this, this);
         chatAdapter = new ChatAdapter(this);
+        activeConversationId = dbHelper.getMostRecentConversationId();
 
         bindViews();
         setupListeners();
@@ -174,7 +176,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         btnSettings.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openSettings();
+                showConversationsDrawer();
             }
         });
 
@@ -188,7 +190,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         btnNewChat.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                confirmNewChat();
+                startNewConversation();
             }
         });
 
@@ -391,21 +393,68 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         btnThinkingBadge.setText(getThinkingShortLabel(prefs.getThinkingLevel()));
     }
 
-    private void confirmNewChat() {
-        if (chatAdapter.getCount() == 0) {
-            return;
+    private void startNewConversation() {
+        chatAdapter.stopPlayback();
+        activeConversationId = -1L;
+        prefs.requestServerReset();
+        refreshMessages();
+        Toast.makeText(this, "שיחה חדשה נפתחה", Toast.LENGTH_SHORT).show();
+    }
+
+    private void showConversationsDrawer() {
+        final List<ChatDbHelper.Conversation> convs = dbHelper.getConversations();
+        final java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US);
+
+        final int extraItems = (activeConversationId > 0) ? 3 : 2;
+        final String[] items = new String[extraItems + convs.size()];
+        items[0] = "＋ שיחה חדשה";
+        items[1] = "⚙ הגדרות";
+        if (activeConversationId > 0) {
+            items[2] = "🗑 מחק שיחה נוכחית";
         }
+        for (int i = 0; i < convs.size(); i++) {
+            ChatDbHelper.Conversation c = convs.get(i);
+            String prefix = (c.id == activeConversationId) ? "✓ " : "💬 ";
+            String timeStr = c.updatedAt > 0 ? (" (" + fmt.format(new java.util.Date(c.updatedAt)) + ")") : "";
+            items[extraItems + i] = prefix + c.title + timeStr;
+        }
+
         new AlertDialog.Builder(this)
-                .setTitle(R.string.settings_clear_confirm_title)
-                .setMessage(R.string.settings_clear_confirm_msg)
+                .setTitle("היסטוריית שיחות Gemini (" + convs.size() + ")")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            startNewConversation();
+                        } else if (which == 1) {
+                            openSettings();
+                        } else if (activeConversationId > 0 && which == 2) {
+                            confirmDeleteCurrentConversation();
+                        } else {
+                            int idx = which - extraItems;
+                            if (idx >= 0 && idx < convs.size()) {
+                                chatAdapter.stopPlayback();
+                                activeConversationId = convs.get(idx).id;
+                                refreshMessages();
+                            }
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void confirmDeleteCurrentConversation() {
+        if (activeConversationId <= 0) return;
+        new AlertDialog.Builder(this)
+                .setTitle("מחיקת שיחה")
+                .setMessage("למחוק את השיחה הנוכחית מההיסטוריה?")
                 .setPositiveButton(R.string.dialog_yes, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         chatAdapter.stopPlayback();
-                        dbHelper.clearAllMessages();
-                        prefs.requestServerReset();
+                        dbHelper.deleteConversation(activeConversationId);
+                        activeConversationId = dbHelper.getMostRecentConversationId();
                         refreshMessages();
-                        Toast.makeText(MainActivity.this, R.string.settings_cleared, Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton(R.string.dialog_cancel, null)
@@ -417,7 +466,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
     }
 
     private void refreshMessages() {
-        List<ChatMessage> list = dbHelper.getAllMessages();
+        List<ChatMessage> list = dbHelper.getMessagesForConversation(activeConversationId);
         chatAdapter.setMessages(list);
         updateEmptyState();
         if (!list.isEmpty()) {
@@ -437,7 +486,12 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         }
         chatAdapter.stopPlayback();
 
-        ChatMessage userMsg = dbHelper.insertMessage(ChatMessage.TYPE_USER, promptText, null, 0);
+        if (activeConversationId <= 0) {
+            activeConversationId = dbHelper.createConversation(promptText);
+        }
+
+        ChatMessage userMsg = dbHelper.insertMessage(
+                activeConversationId, ChatMessage.TYPE_USER, promptText, null, 0);
         chatAdapter.addMessage(userMsg);
         updateEmptyState();
         chatList.setSelection(chatAdapter.getCount() - 1);
@@ -476,8 +530,11 @@ public final class MainActivity extends Activity implements CallSessionManager.C
 
     @Override
     public void onTextDecoded(String decodedText, String backupWavPath, int durationSec) {
+        if (activeConversationId <= 0) {
+            activeConversationId = dbHelper.createConversation(ChatDbHelper.DEFAULT_CONV_TITLE);
+        }
         ChatMessage aiMsg = dbHelper.insertMessage(
-                ChatMessage.TYPE_AI_TEXT, decodedText, backupWavPath, durationSec);
+                activeConversationId, ChatMessage.TYPE_AI_TEXT, decodedText, backupWavPath, durationSec);
         chatAdapter.addMessage(aiMsg);
         updateEmptyState();
         chatList.setSelection(chatAdapter.getCount() - 1);
@@ -485,11 +542,14 @@ public final class MainActivity extends Activity implements CallSessionManager.C
 
     @Override
     public void onVoiceRecorded(String wavPath, int durationSec, boolean isFallbackFromText) {
+        if (activeConversationId <= 0) {
+            activeConversationId = dbHelper.createConversation(ChatDbHelper.DEFAULT_CONV_TITLE);
+        }
         String label = isFallbackFromText
                 ? getString(R.string.status_audio_fallback)
                 : getString(R.string.voice_message_label);
         ChatMessage voiceMsg = dbHelper.insertMessage(
-                ChatMessage.TYPE_AI_VOICE, label, wavPath, durationSec);
+                activeConversationId, ChatMessage.TYPE_AI_VOICE, label, wavPath, durationSec);
         chatAdapter.addMessage(voiceMsg);
         updateEmptyState();
         chatList.setSelection(chatAdapter.getCount() - 1);

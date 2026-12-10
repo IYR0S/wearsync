@@ -272,7 +272,8 @@ public final class ChatRoomActivity extends Activity {
         btnCancel.setTextColor(0xFFFFB4AB);
         btnCancel.setBackground(theme.makeHeaderActionBg(this));
 
-        listMessages.setBackgroundColor(theme.wallpaperBg);
+        listMessages.setBackgroundResource(
+                prefs.isDarkMode() ? R.drawable.wa_wallpaper_dark : R.drawable.wa_wallpaper_light);
         inputBar.setBackgroundColor(theme.inputBarBg);
         editMessage.setBackground(theme.makeFocusablePill(this, theme.inputPillBg, theme.divider, 18f));
         editMessage.setTextColor(theme.textPrimary);

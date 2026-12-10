@@ -169,12 +169,30 @@ public final class DtmfDemodulator {
         return null;
     }
 
-    public static String decode(short[] samples, int sampleCount) {
-        if (samples == null || sampleCount < WINDOW_SAMPLES * 8) return null;
+    public static String decodeRange(short[] samples, int startOffset, int count) {
+        if (samples == null || count < WINDOW_SAMPLES * 8 || startOffset < 0) return null;
         String res = decodeFromSymbols(demodulateSymbolsWithProfile(
-                samples, 0, sampleCount, 3.0e4, 2.6, 0.08, 12.0, 0.09));
+                samples, startOffset, count, 3.0e4, 2.6, 0.08, 12.0, 0.09));
         if (res != null) return res;
         return decodeFromSymbols(demodulateSymbolsWithProfile(
-                samples, 0, sampleCount, 1.0e4, 2.0, 0.04, 25.0, 0.06));
+                samples, startOffset, count, 1.0e4, 2.0, 0.04, 25.0, 0.06));
+    }
+
+    public static String decode(short[] samples, int sampleCount) {
+        return decodeRange(samples, 0, sampleCount);
+    }
+
+    public static boolean containsReadyBeacon(short[] samples, int startOffset, int count) {
+        if (samples == null || count < WINDOW_SAMPLES * 3 || startOffset < 0 || startOffset + count > samples.length) {
+            return false;
+        }
+        List<Character> symbols = demodulateSymbolsWithProfile(
+                samples, startOffset, count, 1.5e4, 2.2, 0.05, 20.0, 0.07);
+        for (int i = 0; i <= symbols.size() - 3; i++) {
+            if (symbols.get(i) == 'D' && symbols.get(i + 1) == '*' && symbols.get(i + 2) == 'D') {
+                return true;
+            }
+        }
+        return false;
     }
 }

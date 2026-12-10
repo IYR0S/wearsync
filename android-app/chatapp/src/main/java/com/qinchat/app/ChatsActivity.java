@@ -144,6 +144,24 @@ public final class ChatsActivity extends Activity {
 
         applyTheme();
         reloadContacts();
+        syncDeviceContactNamesInBackground();
+    }
+
+    private void syncDeviceContactNamesInBackground() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final int updated = ContactsSyncHelper.syncNamesIntoDatabase(ChatsActivity.this, db, false);
+                if (updated > 0) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            reloadContacts();
+                        }
+                    });
+                }
+            }
+        }, "QinChat-ContactsSync").start();
     }
 
     @Override
@@ -273,6 +291,49 @@ public final class ChatsActivity extends Activity {
     }
 
     private void showAddContactDialog() {
+        final List<ContactsSyncHelper.DeviceContact> deviceContacts =
+                ContactsSyncHelper.loadDeviceContacts(this);
+
+        if (deviceContacts.isEmpty()) {
+            showManualAddContactDialog();
+            return;
+        }
+
+        final String[] labels = new String[deviceContacts.size() + 2];
+        labels[0] = "＋ הוסף מספר טלפון ידנית";
+        labels[1] = "↻ ייבא את כל אנשי הקשר (" + deviceContacts.size() + ")";
+        for (int i = 0; i < deviceContacts.size(); i++) {
+            ContactsSyncHelper.DeviceContact dc = deviceContacts.get(i);
+            labels[i + 2] = dc.name + "  (" + VoicemailCalc.formatDisplayPhone(dc.phone) + ")";
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("בחר איש קשר (" + deviceContacts.size() + ")")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            showManualAddContactDialog();
+                        } else if (which == 1) {
+                            int count = ContactsSyncHelper.syncNamesIntoDatabase(ChatsActivity.this, db, true);
+                            reloadContacts();
+                            Toast.makeText(ChatsActivity.this, "סונכרנו " + count + " אנשי קשר", Toast.LENGTH_SHORT).show();
+                        } else {
+                            ContactsSyncHelper.DeviceContact picked = deviceContacts.get(which - 2);
+                            db.upsertContact(picked.phone, picked.name);
+                            reloadContacts();
+                            ChatDatabase.ContactRow row = db.getContact(picked.phone);
+                            if (row != null) {
+                                openChatRoom(row);
+                            }
+                        }
+                    }
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void showManualAddContactDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = WaTheme.dp(this, 12);
