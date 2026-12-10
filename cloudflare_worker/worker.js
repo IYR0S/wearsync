@@ -424,7 +424,7 @@ export default {
       }
 
       // Native Yemot DTMF playback using 16 pre-uploaded tone files (00.wav..15.wav) in toneDir
-      const packed = packHebrewText(reply, 95);
+      const packed = packHebrewText(reply, 75);
       const fileList = buildYemotDtmfFileList(packed, toneDir);
       return textResponse(`id_list_message=${fileList}&go_to_folder=hangup`, 200);
     }
