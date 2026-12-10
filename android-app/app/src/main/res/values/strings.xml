@@ -2,14 +2,14 @@
 <resources>
     <string name="app_name">Gemini</string>
     <string name="greeting_title">שלום</string>
-    <string name="greeting_subtitle">במה אפשר לעזור היום?</string>
-    <string name="hero_call_cta">🎙  דבר עם Gemini עכשיו</string>
+    <string name="greeting_subtitle">איך אפשר לעזור היום?</string>
+    <string name="hero_call_cta">Gemini Live  •  דבר עכשיו</string>
 
-    <string name="chip_1">תן לי עובדה מעניינת</string>
-    <string name="chip_2">תרגם לאנגלית</string>
-    <string name="chip_3">סכם לי נושא</string>
+    <string name="chip_1">✨  תן לי עובדה מעניינת</string>
+    <string name="chip_2">🌐  תרגם לאנגלית</string>
+    <string name="chip_3">📝  סכם לי נושא</string>
 
-    <string name="input_hint">שאל את Gemini...</string>
+    <string name="input_hint">שאל את Gemini</string>
     <string name="cd_settings">הגדרות</string>
     <string name="cd_theme">החלף מצב בהיר/כהה</string>
     <string name="cd_record">שיחה והקלטה מ-Gemini</string>
@@ -17,15 +17,16 @@
     <string name="cd_send">שלח הודעה</string>
     <string name="cd_mode_badge">החלף מצב תשובה</string>
 
-    <string name="mode_dtmf">DTMF</string>
-    <string name="mode_fsk">FSK</string>
-    <string name="mode_voice">קול</string>
-    <string name="mode_switched_fmt">מצב תשובה: %1$s</string>
+    <string name="mode_dtmf">2.5 • DTMF</string>
+    <string name="mode_fsk">2.5 • FSK</string>
+    <string name="mode_voice">Live • קול</string>
+    <string name="mode_switched_fmt">מצב פעולה: %1$s</string>
     <string name="theme_switched_dark">מצב כהה הופעל</string>
     <string name="theme_switched_light">מצב בהיר הופעל</string>
 
     <string name="status_dialing">מחייג ל-Gemini (שלוחה %1$s)...</string>
-    <string name="status_recording_fmt">שיחה פעילה • מקליט (%1$s)</string>
+    <string name="status_dialing_ext">מקיש אוטומטית שלוחה %1$s...</string>
+    <string name="status_recording_fmt">Gemini Live • מקליט (%1$s)</string>
     <string name="status_decoding">מעבד ושומר תשובה...</string>
     <string name="status_call_failed">שגיאה בביצוע השיחה</string>
     <string name="status_audio_fallback">נשמרה הקלטה קולית מהשיחה</string>

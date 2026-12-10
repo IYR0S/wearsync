@@ -3,8 +3,10 @@ package com.geminiqin.app;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,9 +19,14 @@ import java.io.IOException;
 import java.util.Arrays;
 
 /**
- * Manages outbound Yemot HaMashiach voice calls, 8kHz PCM AudioRecord capture
- * (with VOICE_CALL -> VOICE_DOWNLINK -> VOICE_COMMUNICATION -> MIC fallback),
- * WAV backup saving, and DTMF/FSK demodulation with graceful voice fallback.
+ * Manages outbound Yemot HaMashiach voice calls on Xiaomi Qin 1s+ (Android 4.4.4 KitKat):
+ *   - Dials pure phone digits (tel:0772224568) to avoid Spreadtrum VoLTE "Call not sent"
+ *     errors caused by ',' post-dial pauses in ACTION_CALL URIs.
+ *   - Once CALL_STATE_OFFHOOK is active, automatically transmits crisp in-band DTMF tones
+ *     for the extension path (e.g. "1,1") and optional DTMF payload via ToneGenerator.
+ *   - Captures 8kHz 16-bit mono PCM AudioRecord (VOICE_CALL -> VOICE_DOWNLINK ->
+ *     VOICE_COMMUNICATION -> MIC fallback), writes .wav backup, and runs DTMF/FSK
+ *     demodulation for text modes or delivers playable voice bubble for voice mode.
  */
 public final class CallSessionManager {
 
@@ -32,22 +39,28 @@ public final class CallSessionManager {
     }
 
     private static final int SAMPLE_RATE = 8000;
-    private static final int MAX_RECORD_SECONDS = 90;
+    private static final int MAX_RECORD_SECONDS = 120;
     private static final int MAX_SAMPLES = SAMPLE_RATE * MAX_RECORD_SECONDS;
 
     private final Context appContext;
     private final TelephonyManager telephonyManager;
+    private final AudioManager audioManager;
     private final Handler mainHandler;
     private final Callback callback;
 
     private volatile boolean sessionActive = false;
     private volatile boolean recording = false;
     private volatile boolean seenOffhook = false;
-    private volatile char activeMode = DtmfCodec.MODE_DTMF_TEXT;
+    private volatile char activeMode = DtmfCodec.MODE_VOICE;
     private volatile int preferredAudioSource = MediaRecorder.AudioSource.VOICE_CALL;
+    private volatile String activeExtensionPath = DtmfCodec.DEFAULT_EXTENSION_PATH;
+    private volatile int activeInitialPauses = DtmfCodec.DEFAULT_INITIAL_PAUSES;
+    private volatile String pendingDtmfPayload = null;
+    private volatile boolean sendingExtensionDtmf = false;
 
     private AudioRecord audioRecord;
     private Thread recordThread;
+    private Thread dtmfSenderThread;
     private short[] pcmBuffer;
     private int pcmSampleCount = 0;
     private long recordStartMs = 0L;
@@ -63,6 +76,7 @@ public final class CallSessionManager {
                 if (!seenOffhook) {
                     seenOffhook = true;
                     startAudioCapture();
+                    startAutoExtensionDtmf();
                 }
             } else if (state == TelephonyManager.CALL_STATE_IDLE) {
                 if (seenOffhook) {
@@ -76,8 +90,10 @@ public final class CallSessionManager {
         @Override
         public void run() {
             if (sessionActive && recording) {
-                int elapsed = (int) ((System.currentTimeMillis() - recordStartMs) / 1000L);
-                callback.onRecordingTick(elapsed);
+                if (!sendingExtensionDtmf) {
+                    int elapsed = (int) ((System.currentTimeMillis() - recordStartMs) / 1000L);
+                    callback.onRecordingTick(elapsed);
+                }
                 mainHandler.postDelayed(this, 500L);
             }
         }
@@ -86,6 +102,7 @@ public final class CallSessionManager {
     public CallSessionManager(Context context, Callback callback) {
         this.appContext = context.getApplicationContext();
         this.telephonyManager = (TelephonyManager) appContext.getSystemService(Context.TELEPHONY_SERVICE);
+        this.audioManager = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
         this.mainHandler = new Handler(Looper.getMainLooper());
         this.callback = callback;
     }
@@ -104,11 +121,19 @@ public final class CallSessionManager {
         if (sessionActive) {
             return;
         }
+        String cleanPhone = sanitizePhoneDigits(phone);
         this.activeMode = mode;
         this.preferredAudioSource = audioSource;
+        this.activeExtensionPath = (extensionPath == null) ? "" : extensionPath.trim();
+        this.activeInitialPauses = Math.max(0, initialPauses);
+        this.pendingDtmfPayload = (mode == DtmfCodec.MODE_VOICE)
+                ? null
+                : (DtmfCodec.encode(promptText, mode) + "#");
+
         this.sessionActive = true;
         this.seenOffhook = false;
         this.recording = false;
+        this.sendingExtensionDtmf = false;
         this.pcmSampleCount = 0;
 
         acquireWakeLock();
@@ -116,11 +141,7 @@ public final class CallSessionManager {
             telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE);
         }
 
-        final String dialString = DtmfCodec.buildDialString(
-                phone, extensionPath, initialPauses, promptText, mode);
-
-        final String extLabel = (extensionPath == null || extensionPath.trim().isEmpty())
-                ? "1,1" : extensionPath.trim();
+        final String extLabel = activeExtensionPath.isEmpty() ? "1,1" : activeExtensionPath;
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
@@ -129,9 +150,9 @@ public final class CallSessionManager {
         });
 
         try {
-            // Keep literal ',' pauses for Android 4.4.4 KitKat telephony; only encode '#' as %23
-            String encodedDial = dialString.replace("#", "%23");
-            Uri callUri = Uri.parse("tel:" + encodedDial);
+            // Dial pure phone digits ONLY (no commas!) so Spreadtrum/Qin 1s+ VoLTE never fails
+            // with "Call not sent"; extension 1,1 is sent automatically in-call via DTMF tones.
+            Uri callUri = Uri.parse("tel:" + cleanPhone);
             Intent intent = new Intent(Intent.ACTION_CALL, callUri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
@@ -155,9 +176,155 @@ public final class CallSessionManager {
         }
     }
 
+    private static String sanitizePhoneDigits(String phone) {
+        if (phone == null) {
+            return DtmfCodec.DEFAULT_PHONE;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < phone.length(); i++) {
+            char c = phone.charAt(i);
+            if ((c >= '0' && c <= '9') || (c == '+' && sb.length() == 0)) {
+                sb.append(c);
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : DtmfCodec.DEFAULT_PHONE;
+    }
+
     /**
-     * Allows the user to manually stop recording & finalize at any moment via the red Stop button.
+     * Automatically sends in-band DTMF tones for the configured extension path (e.g. "1,1")
+     * after the call connects so Yemot HaMashiach routes directly into extension 1/1 without
+     * requiring ',' in the ACTION_CALL URI.
      */
+    private void startAutoExtensionDtmf() {
+        final String ext = activeExtensionPath;
+        final String payload = pendingDtmfPayload;
+        if ((ext == null || ext.isEmpty()) && (payload == null || payload.isEmpty())) {
+            return;
+        }
+
+        dtmfSenderThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                // Wait for call ring + Yemot answer + greeting (~2.5s + initialPauses * 2s)
+                long initialWaitMs = 2500L + (activeInitialPauses * 2000L);
+                if (!sleepInterruptible(initialWaitMs)) {
+                    return;
+                }
+
+                sendingExtensionDtmf = true;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (sessionActive) {
+                            callback.onStateChanged(
+                                    true,
+                                    appContext.getString(R.string.status_dialing_ext, ext));
+                        }
+                    }
+                });
+
+                boolean prevSpeaker = false;
+                int prevMusicVol = -1;
+                ToneGenerator tg = null;
+                try {
+                    if (audioManager != null) {
+                        prevSpeaker = audioManager.isSpeakerphoneOn();
+                        // Speakerphone couples crisp DTMF tones into the uplink mic on KitKat
+                        audioManager.setSpeakerphoneOn(true);
+                        int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                        prevMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                        audioManager.setStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                Math.max(1, (int) (maxVol * 0.85f)),
+                                0);
+                    }
+                    if (!sleepInterruptible(350L)) {
+                        return;
+                    }
+
+                    tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 100);
+                    if (ext != null && !ext.isEmpty()) {
+                        sendDtmfSequence(tg, ext, 350, 350);
+                    }
+                    if (payload != null && !payload.isEmpty() && sessionActive) {
+                        if (!sleepInterruptible(3000L)) {
+                            return;
+                        }
+                        sendDtmfSequence(tg, payload, 120, 100);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (tg != null) {
+                        try {
+                            tg.release();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (audioManager != null) {
+                        try {
+                            if (prevMusicVol >= 0) {
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, prevMusicVol, 0);
+                            }
+                            audioManager.setSpeakerphoneOn(prevSpeaker);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    sendingExtensionDtmf = false;
+                }
+            }
+        }, "GeminiQin-AutoDtmf");
+        dtmfSenderThread.start();
+    }
+
+    private void sendDtmfSequence(ToneGenerator tg, String seq, int toneMs, int gapMs) {
+        for (int i = 0; i < seq.length() && sessionActive; i++) {
+            char ch = seq.charAt(i);
+            if (ch == ',') {
+                if (!sleepInterruptible(2000L)) {
+                    return;
+                }
+                continue;
+            }
+            int tone = charToDtmfTone(ch);
+            if (tone >= 0) {
+                tg.startTone(tone, toneMs);
+                if (!sleepInterruptible(toneMs + gapMs)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private static int charToDtmfTone(char ch) {
+        switch (ch) {
+            case '0': return ToneGenerator.TONE_DTMF_0;
+            case '1': return ToneGenerator.TONE_DTMF_1;
+            case '2': return ToneGenerator.TONE_DTMF_2;
+            case '3': return ToneGenerator.TONE_DTMF_3;
+            case '4': return ToneGenerator.TONE_DTMF_4;
+            case '5': return ToneGenerator.TONE_DTMF_5;
+            case '6': return ToneGenerator.TONE_DTMF_6;
+            case '7': return ToneGenerator.TONE_DTMF_7;
+            case '8': return ToneGenerator.TONE_DTMF_8;
+            case '9': return ToneGenerator.TONE_DTMF_9;
+            case '*': return ToneGenerator.TONE_DTMF_S;
+            case '#': return ToneGenerator.TONE_DTMF_P;
+            default:  return -1;
+        }
+    }
+
+    private boolean sleepInterruptible(long ms) {
+        long deadline = System.currentTimeMillis() + ms;
+        while (sessionActive && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(Math.min(100L, deadline - System.currentTimeMillis()));
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return sessionActive;
+    }
+
     public void stopAndFinalizeManually() {
         if (!sessionActive) {
             return;
@@ -168,6 +335,10 @@ public final class CallSessionManager {
     public void release() {
         recording = false;
         sessionActive = false;
+        sendingExtensionDtmf = false;
+        if (dtmfSenderThread != null) {
+            dtmfSenderThread.interrupt();
+        }
         mainHandler.removeCallbacks(tickRunnable);
         cleanupListenerAndWakeLock();
         stopAudioRecordQuietly();
@@ -195,7 +366,7 @@ public final class CallSessionManager {
         }
 
         this.audioRecord = rec;
-        this.pcmBuffer = new short[SAMPLE_RATE * 16]; // grows dynamically up to MAX_SAMPLES
+        this.pcmBuffer = new short[SAMPLE_RATE * 16];
         this.pcmSampleCount = 0;
         this.recording = true;
         this.recordStartMs = System.currentTimeMillis();
@@ -213,7 +384,7 @@ public final class CallSessionManager {
         recordThread = new Thread(new Runnable() {
             @Override
             public void run() {
-                short[] chunk = new short[800]; // 100ms chunks at 8kHz
+                short[] chunk = new short[800];
                 while (recording) {
                     AudioRecord currentRec = audioRecord;
                     if (currentRec == null) {
@@ -250,7 +421,6 @@ public final class CallSessionManager {
 
         for (int i = 0; i < fallbackChain.length; i++) {
             int source = fallbackChain[i];
-            // Skip duplicates already attempted
             boolean alreadyTried = false;
             for (int j = 0; j < i; j++) {
                 if (fallbackChain[j] == source) {
@@ -273,7 +443,6 @@ public final class CallSessionManager {
                 }
                 rec.release();
             } catch (Exception ignored) {
-                // Try next source in fallback chain
             }
         }
         return null;
@@ -305,6 +474,10 @@ public final class CallSessionManager {
         }
         sessionActive = false;
         recording = false;
+        sendingExtensionDtmf = false;
+        if (dtmfSenderThread != null) {
+            dtmfSenderThread.interrupt();
+        }
         mainHandler.removeCallbacks(tickRunnable);
         cleanupListenerAndWakeLock();
 
@@ -360,7 +533,6 @@ public final class CallSessionManager {
                 }
                 final String finalWavPath = savedPath;
 
-                // Voice mode: directly deliver playable voice recording
                 if (modeSnapshot == DtmfCodec.MODE_VOICE) {
                     mainHandler.post(new Runnable() {
                         @Override
@@ -376,7 +548,6 @@ public final class CallSessionManager {
                     return;
                 }
 
-                // Text modes: run DTMF or FSK demodulator (with cross-check fallback)
                 String decoded = null;
                 if (modeSnapshot == DtmfCodec.MODE_DTMF_TEXT) {
                     decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
@@ -398,7 +569,6 @@ public final class CallSessionManager {
                         if (finalDecoded != null && !finalDecoded.trim().isEmpty()) {
                             callback.onTextDecoded(finalDecoded.trim(), finalWavPath, durationSec);
                         } else if (finalWavPath != null) {
-                            // Graceful fallback to playable voice bubble if GSM noise corrupted CRC
                             callback.onVoiceRecorded(finalWavPath, durationSec, true);
                         } else {
                             callback.onSessionError(appContext.getString(R.string.status_empty_recording));
@@ -431,7 +601,7 @@ public final class CallSessionManager {
             PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GeminiQin:CallSession");
-                wakeLock.acquire(120000L);
+                wakeLock.acquire(180000L);
             }
         } catch (Exception ignored) {
         }

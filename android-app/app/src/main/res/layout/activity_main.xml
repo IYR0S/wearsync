@@ -79,8 +79,8 @@
     <View
         android:id="@+id/top_divider"
         android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/gemini_divider" />
+        android:layout_height="0dp"
+        android:visibility="gone" />
 
     <!-- Main Content Area (Welcome State OR Chat Stream) -->
     <FrameLayout
@@ -96,7 +96,7 @@
             android:cacheColorHint="@android:color/transparent"
             android:clipToPadding="false"
             android:divider="@android:color/transparent"
-            android:dividerHeight="6dp"
+            android:dividerHeight="8dp"
             android:listSelector="@android:color/transparent"
             android:paddingLeft="8dp"
             android:paddingRight="8dp"
@@ -106,7 +106,7 @@
             android:transcriptMode="normal"
             android:visibility="gone" />
 
-        <!-- Upgraded Gemini Mobile Welcome Screen -->
+        <!-- Latest Gemini Mobile Welcome Screen (RTL Editorial Layout) -->
         <ScrollView
             android:id="@+id/empty_state_container"
             android:layout_width="match_parent"
@@ -116,17 +116,17 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center"
+                android:gravity="right|center_vertical"
                 android:orientation="vertical"
                 android:paddingLeft="12dp"
-                android:paddingRight="12dp"
-                android:paddingTop="8dp"
+                android:paddingRight="14dp"
+                android:paddingTop="10dp"
                 android:paddingBottom="8dp">
 
                 <com.geminiqin.app.GeminiSparkleView
                     android:id="@+id/welcome_sparkle"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp" />
+                    android:layout_width="28dp"
+                    android:layout_height="28dp" />
 
                 <com.geminiqin.app.GradientTextView
                     android:id="@+id/txt_greeting"
@@ -134,20 +134,20 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="@string/greeting_title"
-                    android:textSize="23sp"
+                    android:textSize="26sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/txt_subtitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:layout_marginBottom="10dp"
+                    android:layout_marginTop="1dp"
+                    android:layout_marginBottom="12dp"
                     android:text="@string/greeting_subtitle"
                     android:textColor="@color/gemini_text_secondary"
-                    android:textSize="12sp" />
+                    android:textSize="13sp" />
 
-                <!-- Vibrant Gemini Gradient Hero Call Pill -->
+                <!-- Signature Gemini Live Gradient-Bordered Card -->
                 <TextView
                     android:id="@+id/btn_hero_call"
                     android:layout_width="match_parent"
@@ -158,10 +158,10 @@
                     android:gravity="center"
                     android:paddingLeft="12dp"
                     android:paddingRight="12dp"
-                    android:paddingTop="8dp"
-                    android:paddingBottom="8dp"
+                    android:paddingTop="9dp"
+                    android:paddingBottom="9dp"
                     android:text="@string/hero_call_cta"
-                    android:textColor="#FFFFFF"
+                    android:textColor="@color/gemini_text_primary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
 
@@ -169,15 +169,15 @@
                     android:id="@+id/chip_1"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="5dp"
+                    android:layout_marginBottom="6dp"
                     android:background="@drawable/bg_chip"
                     android:clickable="true"
                     android:focusable="true"
-                    android:gravity="center"
-                    android:paddingLeft="10dp"
-                    android:paddingRight="10dp"
-                    android:paddingTop="6dp"
-                    android:paddingBottom="6dp"
+                    android:gravity="right|center_vertical"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="7dp"
+                    android:paddingBottom="7dp"
                     android:text="@string/chip_1"
                     android:textColor="@color/gemini_text_primary"
                     android:textSize="11sp" />
@@ -186,15 +186,15 @@
                     android:id="@+id/chip_2"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="5dp"
+                    android:layout_marginBottom="6dp"
                     android:background="@drawable/bg_chip"
                     android:clickable="true"
                     android:focusable="true"
-                    android:gravity="center"
-                    android:paddingLeft="10dp"
-                    android:paddingRight="10dp"
-                    android:paddingTop="6dp"
-                    android:paddingBottom="6dp"
+                    android:gravity="right|center_vertical"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="7dp"
+                    android:paddingBottom="7dp"
                     android:text="@string/chip_2"
                     android:textColor="@color/gemini_text_primary"
                     android:textSize="11sp" />
@@ -206,11 +206,11 @@
                     android:background="@drawable/bg_chip"
                     android:clickable="true"
                     android:focusable="true"
-                    android:gravity="center"
-                    android:paddingLeft="10dp"
-                    android:paddingRight="10dp"
-                    android:paddingTop="6dp"
-                    android:paddingBottom="6dp"
+                    android:gravity="right|center_vertical"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="7dp"
+                    android:paddingBottom="7dp"
                     android:text="@string/chip_3"
                     android:textColor="@color/gemini_text_primary"
                     android:textSize="11sp" />

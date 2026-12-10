@@ -163,23 +163,32 @@ public final class ThemeHelper {
 
     public Drawable makeHeroCallButton(Context ctx) {
         int r = dp(ctx, 18f);
-        int focusW = Math.max(2, dp(ctx, 1.5f));
+        int border = Math.max(2, dp(ctx, 1.5f));
+
+        GradientDrawable outer = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFF4285F4, 0xFF9B72CB, 0xFFD96570});
+        outer.setCornerRadius(r);
+
+        GradientDrawable innerNormal = new GradientDrawable();
+        innerNormal.setShape(GradientDrawable.RECTANGLE);
+        innerNormal.setColor(dark ? 0xFF1A1D24 : 0xFFF4F8FF);
+        innerNormal.setCornerRadius(Math.max(1, r - border));
+
+        android.graphics.drawable.LayerDrawable normalLayer =
+                new android.graphics.drawable.LayerDrawable(new Drawable[]{outer, innerNormal});
+        normalLayer.setLayerInset(1, border, border, border, border);
 
         GradientDrawable focused = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0xFF4285F4, 0xFF9B72CB, 0xFFD96570});
         focused.setCornerRadius(r);
-        focused.setStroke(focusW, dark ? 0xFFFFFFFF : 0xFF1F1F1F);
-
-        GradientDrawable normal = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xFF4285F4, 0xFF9B72CB, 0xFFD96570});
-        normal.setCornerRadius(r);
+        focused.setStroke(Math.max(2, dp(ctx, 2f)), dark ? 0xFFFFFFFF : 0xFF1F1F1F);
 
         StateListDrawable sld = new StateListDrawable();
         sld.addState(new int[]{android.R.attr.state_focused}, focused);
         sld.addState(new int[]{android.R.attr.state_pressed}, focused);
-        sld.addState(new int[]{}, normal);
+        sld.addState(new int[]{}, normalLayer);
         return sld;
     }
 }

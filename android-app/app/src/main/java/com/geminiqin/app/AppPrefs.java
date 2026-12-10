@@ -5,15 +5,15 @@ import android.content.SharedPreferences;
 import android.media.MediaRecorder;
 
 /**
- * SharedPreferences wrapper with hardcoded pre-configured defaults for Xiaomi Qin 1s+
- * plus automatic v2 migration (ensuring old 1,3 installs upgrade cleanly to 1,1 + Voice)
+ * SharedPreferences wrapper with hardcoded pre-configured defaults for Xiaomi Qin 1s+,
+ * automatic migration to clean-dial + in-call DTMF for 1,1 (Gemini Deep),
  * and Light/Dark theme persistence.
  */
 public final class AppPrefs {
 
     private static final String PREFS_NAME = "geminiqin_prefs";
     private static final String KEY_PREFS_VERSION = "prefs_version";
-    private static final int CURRENT_PREFS_VERSION = 2;
+    private static final int CURRENT_PREFS_VERSION = 3;
 
     private static final String KEY_PHONE = "yemot_phone";
     private static final String KEY_EXT_PATH = "extension_path";
@@ -21,6 +21,7 @@ public final class AppPrefs {
     private static final String KEY_REPLY_MODE = "reply_mode";
     private static final String KEY_AUDIO_SOURCE = "audio_source";
     private static final String KEY_DARK_MODE = "dark_mode";
+    private static final String KEY_IN_CALL_DTMF = "in_call_dtmf";
 
     public static final String DEFAULT_PHONE = DtmfCodec.DEFAULT_PHONE; // 0772224568
     public static final String DEFAULT_EXT_PATH = DtmfCodec.DEFAULT_EXTENSION_PATH; // 1,1
@@ -28,6 +29,7 @@ public final class AppPrefs {
     public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_VOICE; // '1' (1,1 Gemini Deep)
     public static final int DEFAULT_AUDIO_SOURCE = MediaRecorder.AudioSource.VOICE_CALL;
     public static final boolean DEFAULT_DARK_MODE = true;
+    public static final boolean DEFAULT_IN_CALL_DTMF = true;
 
     private final SharedPreferences prefs;
 
@@ -40,13 +42,13 @@ public final class AppPrefs {
     private void migrateIfNeeded() {
         int ver = prefs.getInt(KEY_PREFS_VERSION, 0);
         if (ver < CURRENT_PREFS_VERSION) {
-            // Reset stale 1,3 / DTMF settings from v1 builds to working 1,1 Gemini Deep voice defaults
             prefs.edit()
                     .putString(KEY_PHONE, DEFAULT_PHONE)
                     .putString(KEY_EXT_PATH, DEFAULT_EXT_PATH)
                     .putInt(KEY_INITIAL_PAUSES, DEFAULT_INITIAL_PAUSES)
                     .putString(KEY_REPLY_MODE, String.valueOf(DEFAULT_REPLY_MODE))
                     .putInt(KEY_AUDIO_SOURCE, DEFAULT_AUDIO_SOURCE)
+                    .putBoolean(KEY_IN_CALL_DTMF, DEFAULT_IN_CALL_DTMF)
                     .putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)
                     .apply();
         }
@@ -81,6 +83,10 @@ public final class AppPrefs {
 
     public boolean isDarkMode() {
         return prefs.getBoolean(KEY_DARK_MODE, DEFAULT_DARK_MODE);
+    }
+
+    public boolean useInCallDtmf() {
+        return prefs.getBoolean(KEY_IN_CALL_DTMF, DEFAULT_IN_CALL_DTMF);
     }
 
     public void setDarkMode(boolean darkMode) {

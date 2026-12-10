@@ -115,6 +115,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
 
         txtSubtitle.setTextColor(theme.textSecondary);
         btnHeroCall.setBackground(theme.makeHeroCallButton(this));
+        btnHeroCall.setTextColor(theme.textPrimary);
 
         TextView[] chips = new TextView[]{chip1, chip2, chip3};
         for (TextView chip : chips) {
