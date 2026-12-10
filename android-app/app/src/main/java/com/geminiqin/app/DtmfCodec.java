@@ -16,13 +16,13 @@ import java.util.Map;
 public final class DtmfCodec {
 
     public static final String DEFAULT_PHONE = "0772224568";
-    public static final String DEFAULT_EXTENSION_PATH = "1,3";
+    public static final String DEFAULT_EXTENSION_PATH = "1,1";
     public static final int DEFAULT_INITIAL_PAUSES = 2;
 
     public static final char MODE_VOICE = '1';
     public static final char MODE_FSK = '2';
     public static final char MODE_DTMF_TEXT = '3';
-    public static final char DEFAULT_MODE = MODE_DTMF_TEXT;
+    public static final char DEFAULT_MODE = MODE_VOICE;
 
     private static final String CHARSET;
     private static final Map<Character, String> CHAR_TO_CODE = new HashMap<Character, String>();
@@ -126,7 +126,6 @@ public final class DtmfCodec {
         String cleanPhone = (phone == null || phone.trim().isEmpty())
                 ? DEFAULT_PHONE
                 : phone.trim();
-        String payload = encode(text, mode);
 
         StringBuilder dial = new StringBuilder();
         dial.append(cleanPhone);
@@ -135,6 +134,13 @@ public final class DtmfCodec {
             dial.append(',');
         }
         String ext = extensionPath == null ? "" : extensionPath.trim();
+        if (mode == MODE_VOICE) {
+            if (!ext.isEmpty()) {
+                dial.append(ext);
+            }
+            return dial.toString();
+        }
+        String payload = encode(text, mode);
         if (!ext.isEmpty()) {
             dial.append(ext);
             dial.append(",,");

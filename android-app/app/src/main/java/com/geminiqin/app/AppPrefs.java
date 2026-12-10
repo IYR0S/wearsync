@@ -20,7 +20,7 @@ public final class AppPrefs {
     public static final String DEFAULT_PHONE = DtmfCodec.DEFAULT_PHONE; // 0772224568
     public static final String DEFAULT_EXT_PATH = DtmfCodec.DEFAULT_EXTENSION_PATH; // 1,1
     public static final int DEFAULT_INITIAL_PAUSES = DtmfCodec.DEFAULT_INITIAL_PAUSES; // 2
-    public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_DTMF_TEXT; // '3'
+    public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_VOICE; // '1' (1,1 Gemini Deep)
     public static final int DEFAULT_AUDIO_SOURCE = MediaRecorder.AudioSource.VOICE_CALL;
 
     private final SharedPreferences prefs;
