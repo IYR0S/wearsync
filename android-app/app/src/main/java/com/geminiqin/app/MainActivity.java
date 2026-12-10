@@ -15,8 +15,9 @@ import android.widget.Toast;
 import java.util.List;
 
 /**
- * Main Gemini Mobile dark UI activity adapted for Xiaomi Qin 1s+ (240x320 QVGA)
- * with full physical D-Pad/keypad support and direct voice-record button.
+ * Main Gemini Mobile UI activity (Dark & Light modes) adapted for Xiaomi Qin 1s+
+ * (240x320 QVGA) with physical D-Pad/keypad support, direct voice-record button,
+ * and one-tap Hero Call CTA to Gemini Deep (1,1).
  */
 public final class MainActivity extends Activity implements CallSessionManager.Callback {
 
@@ -24,16 +25,27 @@ public final class MainActivity extends Activity implements CallSessionManager.C
     private ChatDbHelper dbHelper;
     private CallSessionManager callSessionManager;
     private ChatAdapter chatAdapter;
+    private ThemeHelper theme;
 
+    private View rootMain;
+    private View topDivider;
     private GeminiSparkleView headerSparkle;
     private GeminiSparkleView welcomeSparkle;
     private GeminiSparkleView statusSparkle;
+    private TextView headerTitle;
     private TextView btnModeBadge;
+    private IconButtonView btnTheme;
     private IconButtonView btnSettings;
     private View emptyStateContainer;
+    private TextView txtSubtitle;
+    private TextView btnHeroCall;
+    private TextView chip1;
+    private TextView chip2;
+    private TextView chip3;
     private ListView chatList;
     private View statusBanner;
     private TextView txtStatus;
+    private View bottomInputPill;
     private EditText inputMessage;
     private IconButtonView btnRecord;
     private IconButtonView btnSend;
@@ -50,20 +62,31 @@ public final class MainActivity extends Activity implements CallSessionManager.C
 
         bindViews();
         setupListeners();
+        applyCurrentTheme();
         updateModeBadge();
         refreshMessages();
     }
 
     private void bindViews() {
+        rootMain = findViewById(R.id.root_main);
+        topDivider = findViewById(R.id.top_divider);
         headerSparkle = (GeminiSparkleView) findViewById(R.id.header_sparkle);
         welcomeSparkle = (GeminiSparkleView) findViewById(R.id.welcome_sparkle);
         statusSparkle = (GeminiSparkleView) findViewById(R.id.status_sparkle);
+        headerTitle = (TextView) findViewById(R.id.header_title);
         btnModeBadge = (TextView) findViewById(R.id.btn_mode_badge);
+        btnTheme = (IconButtonView) findViewById(R.id.btn_theme);
         btnSettings = (IconButtonView) findViewById(R.id.btn_settings);
         emptyStateContainer = findViewById(R.id.empty_state_container);
+        txtSubtitle = (TextView) findViewById(R.id.txt_subtitle);
+        btnHeroCall = (TextView) findViewById(R.id.btn_hero_call);
+        chip1 = (TextView) findViewById(R.id.chip_1);
+        chip2 = (TextView) findViewById(R.id.chip_2);
+        chip3 = (TextView) findViewById(R.id.chip_3);
         chatList = (ListView) findViewById(R.id.chat_list);
         statusBanner = findViewById(R.id.status_banner);
         txtStatus = (TextView) findViewById(R.id.txt_status);
+        bottomInputPill = findViewById(R.id.bottom_input_pill);
         inputMessage = (EditText) findViewById(R.id.input_message);
         btnRecord = (IconButtonView) findViewById(R.id.btn_record);
         btnSend = (IconButtonView) findViewById(R.id.btn_send);
@@ -75,6 +98,45 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         chatList.setAdapter(chatAdapter);
     }
 
+    private void applyCurrentTheme() {
+        theme = ThemeHelper.of(prefs.isDarkMode());
+
+        rootMain.setBackgroundColor(theme.bg);
+        topDivider.setBackgroundColor(theme.divider);
+        headerTitle.setTextColor(theme.textPrimary);
+
+        btnModeBadge.setBackground(theme.makeFocusablePill(
+                this, theme.accentSoft, theme.surfacePressed, 0, 11f));
+        btnModeBadge.setTextColor(theme.accent);
+
+        btnTheme.setIconType(theme.dark ? IconButtonView.ICON_SUN : IconButtonView.ICON_MOON);
+        btnTheme.applyTheme(theme);
+        btnSettings.applyTheme(theme);
+
+        txtSubtitle.setTextColor(theme.textSecondary);
+        btnHeroCall.setBackground(theme.makeHeroCallButton(this));
+
+        TextView[] chips = new TextView[]{chip1, chip2, chip3};
+        for (TextView chip : chips) {
+            chip.setBackground(theme.makeFocusablePill(
+                    this, theme.surface, theme.surfacePressed, theme.divider, 14f));
+            chip.setTextColor(theme.textPrimary);
+        }
+
+        statusBanner.setBackground(theme.makePillBg(this, theme.accentSoft, 0, 12f));
+        txtStatus.setTextColor(theme.accent);
+
+        bottomInputPill.setBackground(theme.makePillBg(this, theme.surface, theme.divider, 22f));
+        inputMessage.setBackground(theme.makeFocusablePill(
+                this, 0x00000000, 0x00000000, 0, 16f));
+        inputMessage.setTextColor(theme.textPrimary);
+        inputMessage.setHintTextColor(theme.textHint);
+
+        btnRecord.applyTheme(theme);
+        btnSend.applyTheme(theme);
+        chatAdapter.applyTheme(theme);
+    }
+
     private void setupListeners() {
         btnModeBadge.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -83,10 +145,24 @@ public final class MainActivity extends Activity implements CallSessionManager.C
             }
         });
 
+        btnTheme.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleTheme();
+            }
+        });
+
         btnSettings.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openSettings();
+            }
+        });
+
+        btnHeroCall.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendPrompt(getString(R.string.voice_prompt_default), DtmfCodec.MODE_VOICE);
             }
         });
 
@@ -102,9 +178,9 @@ public final class MainActivity extends Activity implements CallSessionManager.C
                 }
             }
         };
-        findViewById(R.id.chip_1).setOnClickListener(chipClick);
-        findViewById(R.id.chip_2).setOnClickListener(chipClick);
-        findViewById(R.id.chip_3).setOnClickListener(chipClick);
+        chip1.setOnClickListener(chipClick);
+        chip2.setOnClickListener(chipClick);
+        chip3.setOnClickListener(chipClick);
 
         // Direct Mic / Voice-Record button (or Stop & Save when active)
         btnRecord.setOnClickListener(new View.OnClickListener() {
@@ -126,8 +202,12 @@ public final class MainActivity extends Activity implements CallSessionManager.C
             @Override
             public void onClick(View v) {
                 String text = inputMessage.getText().toString().trim();
+                char mode = prefs.getReplyMode();
+                if (text.isEmpty() && mode == DtmfCodec.MODE_VOICE) {
+                    text = getString(R.string.voice_prompt_default);
+                }
                 if (!text.isEmpty()) {
-                    sendPrompt(text, prefs.getReplyMode());
+                    sendPrompt(text, mode);
                 }
             }
         });
@@ -162,6 +242,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
     @Override
     protected void onResume() {
         super.onResume();
+        applyCurrentTheme();
         updateModeBadge();
         refreshMessages();
     }
@@ -180,13 +261,22 @@ public final class MainActivity extends Activity implements CallSessionManager.C
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_POUND) {
-            // Allow '#' to quickly cycle DTMF/FSK/Voice when not typing text
             if (!inputMessage.hasFocus() || inputMessage.getText().length() == 0) {
                 cycleReplyMode();
                 return true;
             }
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    private void toggleTheme() {
+        boolean nextDark = !prefs.isDarkMode();
+        prefs.setDarkMode(nextDark);
+        applyCurrentTheme();
+        Toast.makeText(
+                this,
+                nextDark ? R.string.theme_switched_dark : R.string.theme_switched_light,
+                Toast.LENGTH_SHORT).show();
     }
 
     private void openSettings() {
@@ -196,12 +286,12 @@ public final class MainActivity extends Activity implements CallSessionManager.C
     private void cycleReplyMode() {
         char current = prefs.getReplyMode();
         char next;
-        if (current == DtmfCodec.MODE_DTMF_TEXT) {
-            next = DtmfCodec.MODE_FSK;
-        } else if (current == DtmfCodec.MODE_FSK) {
-            next = DtmfCodec.MODE_VOICE;
-        } else {
+        if (current == DtmfCodec.MODE_VOICE) {
             next = DtmfCodec.MODE_DTMF_TEXT;
+        } else if (current == DtmfCodec.MODE_DTMF_TEXT) {
+            next = DtmfCodec.MODE_FSK;
+        } else {
+            next = DtmfCodec.MODE_VOICE;
         }
         prefs.setReplyMode(next);
         updateModeBadge();

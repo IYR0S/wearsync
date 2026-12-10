@@ -6,25 +6,24 @@ import android.content.DialogInterface;
 import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.Spinner;
+import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Hebrew dark Gemini settings screen with pre-configured editable defaults:
- *   - Phone: 0772224568
- *   - Extension path: 1,1
- *   - Initial pauses: 2
- *   - Reply mode: DTMF_TEXT (Mode '3')
- *   - Audio source: VOICE_CALL
+ * Hebrew Gemini Settings screen supporting Light & Dark themes, live dial preview,
+ * and editable defaults (0772224568, 1,1, 2 pauses, Voice mode, VOICE_CALL).
  */
 public final class SettingsActivity extends Activity {
 
     private static final char[] MODE_VALUES = new char[]{
+            DtmfCodec.MODE_VOICE,
             DtmfCodec.MODE_DTMF_TEXT,
-            DtmfCodec.MODE_FSK,
-            DtmfCodec.MODE_VOICE
+            DtmfCodec.MODE_FSK
     };
 
     private static final int[] AUDIO_SOURCE_VALUES = new int[]{
@@ -37,11 +36,19 @@ public final class SettingsActivity extends Activity {
     private AppPrefs prefs;
     private ChatDbHelper dbHelper;
 
+    private View rootSettings;
+    private View settingsDivider;
+    private TextView headerTitle;
+    private TextView btnBack;
+    private TextView txtDialPreview;
+    private Spinner spinnerTheme;
     private EditText editPhone;
     private EditText editExtension;
     private EditText editPauses;
     private Spinner spinnerMode;
     private Spinner spinnerAudioSource;
+    private Button btnSave;
+    private Button btnClearChat;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,30 +58,51 @@ public final class SettingsActivity extends Activity {
         prefs = new AppPrefs(this);
         dbHelper = new ChatDbHelper(this);
 
+        rootSettings = findViewById(R.id.root_settings);
+        settingsDivider = findViewById(R.id.settings_divider);
+        headerTitle = (TextView) findViewById(R.id.settings_header_title);
+        btnBack = (TextView) findViewById(R.id.btn_back);
+        txtDialPreview = (TextView) findViewById(R.id.txt_dial_preview);
+        spinnerTheme = (Spinner) findViewById(R.id.spinner_theme);
         editPhone = (EditText) findViewById(R.id.edit_phone);
         editExtension = (EditText) findViewById(R.id.edit_extension);
         editPauses = (EditText) findViewById(R.id.edit_pauses);
         spinnerMode = (Spinner) findViewById(R.id.spinner_mode);
         spinnerAudioSource = (Spinner) findViewById(R.id.spinner_audio_source);
+        btnSave = (Button) findViewById(R.id.btn_save);
+        btnClearChat = (Button) findViewById(R.id.btn_clear_chat);
 
         setupSpinners();
         loadValues();
+        applyTheme(prefs.isDarkMode());
+        updateDialPreview();
 
-        findViewById(R.id.btn_back).setOnClickListener(new View.OnClickListener() {
+        spinnerTheme.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                applyTheme(position == 0);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+
+        btnBack.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
 
-        findViewById(R.id.btn_save).setOnClickListener(new View.OnClickListener() {
+        btnSave.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 saveValues();
             }
         });
 
-        findViewById(R.id.btn_clear_chat).setOnClickListener(new View.OnClickListener() {
+        btnClearChat.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 confirmClearChat();
@@ -82,11 +110,57 @@ public final class SettingsActivity extends Activity {
         });
     }
 
+    private void applyTheme(boolean dark) {
+        ThemeHelper t = ThemeHelper.of(dark);
+        rootSettings.setBackgroundColor(t.bg);
+        settingsDivider.setBackgroundColor(t.divider);
+        headerTitle.setTextColor(t.textPrimary);
+
+        btnBack.setBackground(t.makeFocusablePill(this, t.surface, t.surfacePressed, t.divider, 11f));
+        btnBack.setTextColor(t.textPrimary);
+
+        txtDialPreview.setBackground(t.makePillBg(this, t.accentSoft, 0, 10f));
+        txtDialPreview.setTextColor(t.accent);
+
+        int[] labelIds = new int[]{
+                R.id.lbl_theme, R.id.lbl_phone, R.id.lbl_ext,
+                R.id.lbl_pauses, R.id.lbl_mode, R.id.lbl_audio
+        };
+        for (int id : labelIds) {
+            ((TextView) findViewById(id)).setTextColor(t.textSecondary);
+        }
+
+        EditText[] inputs = new EditText[]{editPhone, editExtension, editPauses};
+        for (EditText et : inputs) {
+            et.setBackground(t.makeFocusablePill(this, t.surface, t.surface, t.divider, 10f));
+            et.setTextColor(t.textPrimary);
+        }
+
+        Spinner[] spinners = new Spinner[]{spinnerTheme, spinnerMode, spinnerAudioSource};
+        for (Spinner sp : spinners) {
+            sp.setBackground(t.makeFocusablePill(this, t.surface, t.surfacePressed, t.divider, 10f));
+        }
+
+        btnSave.setBackground(t.makeFocusablePill(this, t.accent, t.accent, 0, 14f));
+        btnSave.setTextColor(t.sendIconFg);
+        btnClearChat.setBackground(t.makeFocusablePill(this, t.surface, t.surfacePressed, t.recordRed, 14f));
+        btnClearChat.setTextColor(t.recordRed);
+    }
+
     private void setupSpinners() {
+        String[] themeLabels = new String[]{
+                getString(R.string.theme_opt_dark),
+                getString(R.string.theme_opt_light)
+        };
+        ArrayAdapter<String> themeAdapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, themeLabels);
+        themeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerTheme.setAdapter(themeAdapter);
+
         String[] modeLabels = new String[]{
+                getString(R.string.mode_opt_voice),
                 getString(R.string.mode_opt_dtmf),
-                getString(R.string.mode_opt_fsk),
-                getString(R.string.mode_opt_voice)
+                getString(R.string.mode_opt_fsk)
         };
         ArrayAdapter<String> modeAdapter = new ArrayAdapter<String>(
                 this, android.R.layout.simple_spinner_item, modeLabels);
@@ -106,6 +180,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void loadValues() {
+        spinnerTheme.setSelection(prefs.isDarkMode() ? 0 : 1);
         editPhone.setText(prefs.getPhone());
         editExtension.setText(prefs.getExtensionPath());
         editPauses.setText(String.valueOf(prefs.getInitialPauses()));
@@ -127,6 +202,16 @@ public final class SettingsActivity extends Activity {
         }
     }
 
+    private void updateDialPreview() {
+        String dial = DtmfCodec.buildDialString(
+                prefs.getPhone(),
+                prefs.getExtensionPath(),
+                prefs.getInitialPauses(),
+                "שלום",
+                DtmfCodec.MODE_VOICE);
+        txtDialPreview.setText(getString(R.string.settings_dial_preview_fmt, dial));
+    }
+
     private void saveValues() {
         String phone = editPhone.getText().toString().trim();
         String ext = editExtension.getText().toString().trim();
@@ -137,8 +222,9 @@ public final class SettingsActivity extends Activity {
         }
         int modeIdx = Math.max(0, Math.min(MODE_VALUES.length - 1, spinnerMode.getSelectedItemPosition()));
         int srcIdx = Math.max(0, Math.min(AUDIO_SOURCE_VALUES.length - 1, spinnerAudioSource.getSelectedItemPosition()));
+        boolean darkMode = (spinnerTheme.getSelectedItemPosition() == 0);
 
-        prefs.saveAll(phone, ext, pauses, MODE_VALUES[modeIdx], AUDIO_SOURCE_VALUES[srcIdx]);
+        prefs.saveAll(phone, ext, pauses, MODE_VALUES[modeIdx], AUDIO_SOURCE_VALUES[srcIdx], darkMode);
         Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show();
         finish();
     }

@@ -5,29 +5,51 @@ import android.content.SharedPreferences;
 import android.media.MediaRecorder;
 
 /**
- * SharedPreferences wrapper with hardcoded pre-configured defaults for Xiaomi Qin 1s+.
+ * SharedPreferences wrapper with hardcoded pre-configured defaults for Xiaomi Qin 1s+
+ * plus automatic v2 migration (ensuring old 1,3 installs upgrade cleanly to 1,1 + Voice)
+ * and Light/Dark theme persistence.
  */
 public final class AppPrefs {
 
     private static final String PREFS_NAME = "geminiqin_prefs";
+    private static final String KEY_PREFS_VERSION = "prefs_version";
+    private static final int CURRENT_PREFS_VERSION = 2;
 
     private static final String KEY_PHONE = "yemot_phone";
     private static final String KEY_EXT_PATH = "extension_path";
     private static final String KEY_INITIAL_PAUSES = "initial_pauses";
     private static final String KEY_REPLY_MODE = "reply_mode";
     private static final String KEY_AUDIO_SOURCE = "audio_source";
+    private static final String KEY_DARK_MODE = "dark_mode";
 
     public static final String DEFAULT_PHONE = DtmfCodec.DEFAULT_PHONE; // 0772224568
     public static final String DEFAULT_EXT_PATH = DtmfCodec.DEFAULT_EXTENSION_PATH; // 1,1
     public static final int DEFAULT_INITIAL_PAUSES = DtmfCodec.DEFAULT_INITIAL_PAUSES; // 2
     public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_VOICE; // '1' (1,1 Gemini Deep)
     public static final int DEFAULT_AUDIO_SOURCE = MediaRecorder.AudioSource.VOICE_CALL;
+    public static final boolean DEFAULT_DARK_MODE = true;
 
     private final SharedPreferences prefs;
 
     public AppPrefs(Context context) {
         this.prefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        migrateIfNeeded();
+    }
+
+    private void migrateIfNeeded() {
+        int ver = prefs.getInt(KEY_PREFS_VERSION, 0);
+        if (ver < CURRENT_PREFS_VERSION) {
+            // Reset stale 1,3 / DTMF settings from v1 builds to working 1,1 Gemini Deep voice defaults
+            prefs.edit()
+                    .putString(KEY_PHONE, DEFAULT_PHONE)
+                    .putString(KEY_EXT_PATH, DEFAULT_EXT_PATH)
+                    .putInt(KEY_INITIAL_PAUSES, DEFAULT_INITIAL_PAUSES)
+                    .putString(KEY_REPLY_MODE, String.valueOf(DEFAULT_REPLY_MODE))
+                    .putInt(KEY_AUDIO_SOURCE, DEFAULT_AUDIO_SOURCE)
+                    .putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)
+                    .apply();
+        }
     }
 
     public String getPhone() {
@@ -57,11 +79,25 @@ public final class AppPrefs {
         return prefs.getInt(KEY_AUDIO_SOURCE, DEFAULT_AUDIO_SOURCE);
     }
 
+    public boolean isDarkMode() {
+        return prefs.getBoolean(KEY_DARK_MODE, DEFAULT_DARK_MODE);
+    }
+
+    public void setDarkMode(boolean darkMode) {
+        prefs.edit().putBoolean(KEY_DARK_MODE, darkMode).apply();
+    }
+
     public void setReplyMode(char mode) {
         prefs.edit().putString(KEY_REPLY_MODE, String.valueOf(mode)).apply();
     }
 
-    public void saveAll(String phone, String extPath, int initialPauses, char replyMode, int audioSource) {
+    public void saveAll(
+            String phone,
+            String extPath,
+            int initialPauses,
+            char replyMode,
+            int audioSource,
+            boolean darkMode) {
         String cleanPhone = (phone == null || phone.trim().isEmpty()) ? DEFAULT_PHONE : phone.trim();
         String cleanExt = extPath == null ? "" : extPath.trim();
         int pauses = Math.max(0, Math.min(10, initialPauses));
@@ -72,6 +108,8 @@ public final class AppPrefs {
                 .putInt(KEY_INITIAL_PAUSES, pauses)
                 .putString(KEY_REPLY_MODE, String.valueOf(replyMode))
                 .putInt(KEY_AUDIO_SOURCE, audioSource)
+                .putBoolean(KEY_DARK_MODE, darkMode)
+                .putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)
                 .apply();
     }
 }

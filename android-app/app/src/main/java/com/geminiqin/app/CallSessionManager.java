@@ -119,19 +119,28 @@ public final class CallSessionManager {
         final String dialString = DtmfCodec.buildDialString(
                 phone, extensionPath, initialPauses, promptText, mode);
 
+        final String extLabel = (extensionPath == null || extensionPath.trim().isEmpty())
+                ? "1,1" : extensionPath.trim();
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                callback.onStateChanged(true, appContext.getString(R.string.status_dialing));
+                callback.onStateChanged(true, appContext.getString(R.string.status_dialing, extLabel));
             }
         });
 
         try {
-            // Uri.fromParts properly encodes '#' so Android ACTION_CALL dials the full DTMF payload
-            Uri callUri = Uri.fromParts("tel", dialString, null);
+            // Keep literal ',' pauses for Android 4.4.4 KitKat telephony; only encode '#' as %23
+            String encodedDial = dialString.replace("#", "%23");
+            Uri callUri = Uri.parse("tel:" + encodedDial);
             Intent intent = new Intent(Intent.ACTION_CALL, callUri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appContext.startActivity(intent);
+            try {
+                appContext.startActivity(intent);
+            } catch (SecurityException secEx) {
+                Intent dialIntent = new Intent(Intent.ACTION_DIAL, callUri);
+                dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appContext.startActivity(dialIntent);
+            }
         } catch (Exception e) {
             cleanupListenerAndWakeLock();
             sessionActive = false;

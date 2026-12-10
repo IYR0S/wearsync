@@ -12,21 +12,26 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * RTL Hebrew chat stream adapter supporting:
- *   - User pill bubbles (#282A2C, tighter top-right corner)
- *   - Clean open Gemini text replies with 4-point GeminiSparkleView
- *   - Inline Gemini Voice Player Pill (▶ / ■, duration, visual bar) playable via MediaPlayer
+ * RTL Hebrew chat stream adapter with full Light & Dark Gemini Mobile theming.
  */
 public final class ChatAdapter extends BaseAdapter {
 
+    private final Context context;
     private final LayoutInflater inflater;
     private final List<ChatMessage> messages = new ArrayList<ChatMessage>();
 
+    private ThemeHelper theme = ThemeHelper.of(true);
     private MediaPlayer mediaPlayer;
     private long playingMessageId = -1L;
 
     public ChatAdapter(Context context) {
+        this.context = context;
         this.inflater = LayoutInflater.from(context);
+    }
+
+    public void applyTheme(ThemeHelper theme) {
+        this.theme = theme;
+        notifyDataSetChanged();
     }
 
     public void setMessages(List<ChatMessage> list) {
@@ -81,6 +86,8 @@ public final class ChatAdapter extends BaseAdapter {
             }
             TextView txt = (TextView) v.findViewById(R.id.txt_user_message);
             txt.setText(msg.text);
+            txt.setTextColor(theme.textPrimary);
+            txt.setBackground(theme.makeUserBubble(context));
             return v;
         }
 
@@ -89,19 +96,29 @@ public final class ChatAdapter extends BaseAdapter {
             if (v == null) {
                 v = inflater.inflate(R.layout.item_message_voice, parent, false);
             }
+            View pill = v.findViewById(R.id.voice_pill_container);
             TextView icon = (TextView) v.findViewById(R.id.txt_voice_play_icon);
             TextView label = (TextView) v.findViewById(R.id.txt_voice_label);
             TextView duration = (TextView) v.findViewById(R.id.txt_voice_duration);
             GeminiSparkleView sparkle = (GeminiSparkleView) v.findViewById(R.id.voice_sparkle);
 
+            pill.setBackground(theme.makeFocusablePill(
+                    context, theme.surface, theme.surfacePressed, theme.divider, 16f));
+
             boolean isPlaying = (msg.id == playingMessageId);
             icon.setText(isPlaying ? "■" : "▶");
+            icon.setTextColor(isPlaying ? 0xFFFFFFFF : theme.accent);
+            icon.setBackground(theme.makeOvalButton(
+                    context, isPlaying ? theme.recordRed : theme.accentSoft, theme.accentSoft));
+
             sparkle.setAnimating(isPlaying);
+            label.setTextColor(theme.textPrimary);
             if (msg.text != null && !msg.text.isEmpty()) {
                 label.setText(msg.text);
             } else {
                 label.setText(R.string.voice_message_label);
             }
+            duration.setTextColor(theme.textSecondary);
             duration.setText(msg.getFormattedDuration());
             return v;
         }
@@ -111,7 +128,11 @@ public final class ChatAdapter extends BaseAdapter {
         if (v == null) {
             v = inflater.inflate(R.layout.item_message_ai, parent, false);
         }
+        View container = v.findViewById(R.id.ai_item_container);
+        container.setBackground(theme.makeFocusablePill(
+                context, 0x00000000, theme.surface, 0, 12f));
         TextView txt = (TextView) v.findViewById(R.id.txt_ai_message);
+        txt.setTextColor(theme.textPrimary);
         txt.setText(msg.text);
         return v;
     }
