@@ -263,8 +263,8 @@ public final class ChatRoomActivity extends Activity {
         headerLayout.setBackgroundColor(theme.headerBg);
         btnBack.setTextColor(theme.headerText);
         btnBack.setBackground(theme.makeHeaderActionBg(this));
-        txtAvatar.setTextColor(theme.avatarText);
-        txtAvatar.setBackground(theme.makeCircle(this, theme.avatarBg));
+        txtAvatar.setTextColor(0xFFFFFFFF);
+        txtAvatar.setBackground(theme.makeCircle(this, WaTheme.avatarColorFor(peerPhone)));
         txtName.setTextColor(theme.headerText);
         txtStatus.setTextColor(theme.headerSubtext);
         btnSync.setTextColor(theme.headerText);

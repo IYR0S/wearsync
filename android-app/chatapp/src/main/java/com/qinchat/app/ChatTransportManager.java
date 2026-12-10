@@ -245,6 +245,8 @@ public final class ChatTransportManager {
             activeStealth = prefs.isStealthMode();
             pcmSampleCount = 0;
             replyScanStartSample = 0;
+            maxCapturedAbs = 0;
+            checkedMuteCapture = false;
         }
 
         broadcastStatus(true, statusLabel);
@@ -408,13 +410,16 @@ public final class ChatTransportManager {
         recording = false;
         stopAudioRecordQuietly();
 
-        broadcastStatus(true, "משדר אות FSK לתא קולי...");
+        broadcastStatus(true, "משדר הודעת FSK לתא קולי...");
         String payload = prefs.getMyPhone() + "|" + activeMsgBody;
-        short[] fskPcm = FskModem.encodeToPcm(payload, true);
-        stealthHelper.playFskBurst(fskPcm, 90);
+        // Single clean frame (~3s) at gentle 38% level (instead of loud 10s 90% screech)
+        short[] fskPcm = FskModem.encodeToPcm(payload, false);
+        boolean completedPlay = stealthHelper.playFskBurst(fskPcm, 38);
 
-        if (!busy || opCompleted) return;
-        sleepWhileBusy(450L);
+        if (!completedPlay || !busy || opCompleted) {
+            return;
+        }
+        if (!sleepWhileBusy(400L)) return;
 
         long msgId;
         String peer;
@@ -648,6 +653,7 @@ public final class ChatTransportManager {
         }
 
         mainHandler.removeCallbacks(offhookWatchdog);
+        stealthHelper.abortPlayback();
         if (workerThread != null && workerThread != Thread.currentThread()) {
             workerThread.interrupt();
         }
@@ -704,7 +710,11 @@ public final class ChatTransportManager {
                     }
                 }
 
-                if ((op == OP_YEMOT_SEND || op == OP_VM_SEND) && msgId > 0) {
+                if (op == OP_VM_SEND && msgId > 0) {
+                    db.updateMessageStatus(msgId, ChatDatabase.STATUS_FAILED);
+                    broadcastChatUpdated(peer);
+                    broadcastStatus(false, "התא הקולי 151 ניתק — ודא שיש תא קולי פעיל או עבור לממסר שקט");
+                } else if (op == OP_YEMOT_SEND && msgId > 0) {
                     db.updateMessageStatus(msgId, ChatDatabase.STATUS_FAILED);
                     broadcastChatUpdated(peer);
                     broadcastStatus(false, "השליחה נכשלה — הקש על ההודעה לניסיון חוזר");
@@ -823,9 +833,16 @@ public final class ChatTransportManager {
         return null;
     }
 
+    private int maxCapturedAbs = 0;
+    private boolean checkedMuteCapture = false;
+
     private void appendSamples(short[] chunk, int count) {
         synchronized (stateLock) {
             if (pcmBuffer == null) return;
+            for (int i = 0; i < count; i++) {
+                int a = Math.abs((int) chunk[i]);
+                if (a > maxCapturedAbs) maxCapturedAbs = a;
+            }
             int needed = pcmSampleCount + count;
             if (needed > MAX_SAMPLES) {
                 count = MAX_SAMPLES - pcmSampleCount;
@@ -838,6 +855,13 @@ public final class ChatTransportManager {
             }
             System.arraycopy(chunk, 0, pcmBuffer, pcmSampleCount, count);
             pcmSampleCount += count;
+
+            if (!checkedMuteCapture && pcmSampleCount >= SAMPLE_RATE * 2 + 1600) {
+                checkedMuteCapture = true;
+                if (maxCapturedAbs < 12 && activeStealth) {
+                    stealthHelper.fallbackUnmuteVoiceStreamOnly();
+                }
+            }
         }
     }
 

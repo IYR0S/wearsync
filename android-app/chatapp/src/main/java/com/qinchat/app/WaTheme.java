@@ -132,6 +132,22 @@ public final class WaTheme {
         this.avatarText = avatarText;
     }
 
+    private static final int[] AVATAR_PALETTE = new int[]{
+            0xFF128C7E, // WhatsApp teal
+            0xFF00A884, // Emerald
+            0xFF1E88E5, // Sky blue
+            0xFF7E57C2, // Violet
+            0xFFEF6C00, // Warm amber
+            0xFFD81B60, // Rose
+            0xFF00897B, // Deep teal
+            0xFF5C6BC0  // Indigo
+    };
+
+    public static int avatarColorFor(String key) {
+        if (key == null || key.isEmpty()) return AVATAR_PALETTE[0];
+        return AVATAR_PALETTE[Math.abs(key.hashCode()) % AVATAR_PALETTE.length];
+    }
+
     public static WaTheme of(boolean dark) {
         return dark ? DARK : LIGHT;
     }

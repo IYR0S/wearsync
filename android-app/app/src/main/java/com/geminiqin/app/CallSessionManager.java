@@ -161,6 +161,8 @@ public final class CallSessionManager {
             replyDelivered = false;
             pcmSampleCount = 0;
             replyScanStartSample = 0;
+            maxCapturedAbs = 0;
+            checkedMuteCapture = false;
             sessionStartMs = System.currentTimeMillis();
         }
 
@@ -481,8 +483,15 @@ public final class CallSessionManager {
         return null;
     }
 
+    private int maxCapturedAbs = 0;
+    private boolean checkedMuteCapture = false;
+
     private synchronized void appendSamples(short[] chunk, int count) {
         if (pcmBuffer == null) return;
+        for (int i = 0; i < count; i++) {
+            int a = Math.abs((int) chunk[i]);
+            if (a > maxCapturedAbs) maxCapturedAbs = a;
+        }
         int needed = pcmSampleCount + count;
         if (needed > MAX_SAMPLES) {
             count = MAX_SAMPLES - pcmSampleCount;
@@ -495,6 +504,14 @@ public final class CallSessionManager {
         }
         System.arraycopy(chunk, 0, pcmBuffer, pcmSampleCount, count);
         pcmSampleCount += count;
+
+        // If 2.2s of capture is pure digital zero, fallback-unmute RX stream (earpiece vol 0)
+        if (!checkedMuteCapture && pcmSampleCount >= SAMPLE_RATE * 2 + 1600) {
+            checkedMuteCapture = true;
+            if (maxCapturedAbs < 12 && activeStealth) {
+                stealthHelper.fallbackUnmuteVoiceStreamOnly();
+            }
+        }
     }
 
     private void finalizeSession() {
@@ -511,6 +528,7 @@ public final class CallSessionManager {
         }
 
         mainHandler.removeCallbacks(offhookWatchdog);
+        stealthHelper.abortPlayback();
         if (workerThread != null && workerThread != Thread.currentThread()) {
             workerThread.interrupt();
         }

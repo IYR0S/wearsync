@@ -18,8 +18,9 @@ import android.widget.TextView;
 import java.lang.reflect.Method;
 
 /**
- * Android 4.4.4 KitKat Stealth Telephony + FSK Acoustic Burst Helper for QinChat.
- * Hides InCallUI completely, silences line audio, and terminates calls via ITelephony.endCall().
+ * Android 4.4.4 KitKat Stealth Telephony & Gentle FSK/DTMF Helper for QinChat (WhatsApp FSK).
+ * Mutes phone-line RX audio completely, aborts AudioTrack instantly on hangup/cancel,
+ * and uses gentle raised-cosine tones instead of harsh full-blast speaker noise.
  */
 public final class StealthCallHelper {
 
@@ -30,8 +31,13 @@ public final class StealthCallHelper {
 
     private View veilView;
     private boolean audioMuted = false;
+    private boolean voiceStreamHardMuted = false;
     private boolean prevSpeakerphone = false;
     private int prevVoiceVol = -1;
+    private int prevDtmfVol = -1;
+
+    private volatile boolean playbackAborted = false;
+    private volatile AudioTrack activeTrack = null;
 
     public StealthCallHelper(Context context) {
         this.appContext = context.getApplicationContext();
@@ -42,11 +48,17 @@ public final class StealthCallHelper {
 
     public synchronized void muteCallAudio() {
         if (audioManager == null || audioMuted) return;
+        playbackAborted = false;
         try {
             prevSpeakerphone = audioManager.isSpeakerphoneOn();
             prevVoiceVol = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+            prevDtmfVol = audioManager.getStreamVolume(AudioManager.STREAM_DTMF);
             audioManager.setSpeakerphoneOn(false);
             audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
+            audioManager.setStreamVolume(AudioManager.STREAM_DTMF, 0, 0);
+            audioManager.setStreamMute(AudioManager.STREAM_VOICE_CALL, true);
+            audioManager.setStreamMute(AudioManager.STREAM_DTMF, true);
+            voiceStreamHardMuted = true;
             audioMuted = true;
         } catch (Throwable ignored) {
         }
@@ -57,41 +69,81 @@ public final class StealthCallHelper {
         try {
             audioManager.setSpeakerphoneOn(false);
             audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
+            audioManager.setStreamVolume(AudioManager.STREAM_DTMF, 0, 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public synchronized void fallbackUnmuteVoiceStreamOnly() {
+        if (audioManager == null || !audioMuted || !voiceStreamHardMuted) return;
+        try {
+            audioManager.setStreamMute(AudioManager.STREAM_VOICE_CALL, false);
+            audioManager.setSpeakerphoneOn(false);
+            audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
+            voiceStreamHardMuted = false;
         } catch (Throwable ignored) {
         }
     }
 
     public synchronized void restoreCallAudio() {
+        abortPlayback();
         if (audioManager == null || !audioMuted) return;
         try {
+            if (voiceStreamHardMuted) {
+                audioManager.setStreamMute(AudioManager.STREAM_VOICE_CALL, false);
+                voiceStreamHardMuted = false;
+            }
+            audioManager.setStreamMute(AudioManager.STREAM_DTMF, false);
             if (prevVoiceVol >= 0) {
                 audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, prevVoiceVol, 0);
+            }
+            if (prevDtmfVol >= 0) {
+                audioManager.setStreamVolume(AudioManager.STREAM_DTMF, prevDtmfVol, 0);
             }
             audioManager.setSpeakerphoneOn(prevSpeakerphone);
         } catch (Throwable ignored) {
         } finally {
             audioMuted = false;
             prevVoiceVol = -1;
+            prevDtmfVol = -1;
+        }
+    }
+
+    public void abortPlayback() {
+        playbackAborted = true;
+        AudioTrack t = activeTrack;
+        activeTrack = null;
+        if (t != null) {
+            try {
+                t.stop();
+            } catch (Throwable ignored) {
+            }
+            try {
+                t.release();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
     /**
-     * Plays an FSK PCM burst into the active call (used ONLY in Direct Voicemail FSK send mode,
-     * where non-rooted Android requires brief speaker->mic acoustic coupling).
+     * Plays a gentle FSK PCM burst into the active voicemail call while keeping STREAM_VOICE_CALL muted.
+     * Immediately halts if abortPlayback() is invoked (e.g., if carrier voicemail hangs up early).
      */
-    public void playFskBurst(short[] pcmSamples, int volumePercent) {
-        if (pcmSamples == null || pcmSamples.length == 0 || audioManager == null) {
-            return;
+    public boolean playFskBurst(short[] pcmSamples, int volumePercent) {
+        if (pcmSamples == null || pcmSamples.length == 0 || audioManager == null || playbackAborted) {
+            return false;
         }
         int prevMusicVol = -1;
         AudioTrack track = null;
         try {
+            audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
             audioManager.setSpeakerphoneOn(true);
             int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             prevMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-            int targetVol = Math.max(1, (int) (maxVol * (Math.max(20, Math.min(100, volumePercent)) / 100.0f)));
+            int clampedPct = Math.max(15, Math.min(80, volumePercent));
+            int targetVol = Math.max(1, (int) Math.round(maxVol * (clampedPct / 100.0f)));
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0);
-            Thread.sleep(200L);
+            if (!sleepCheckingAbort(150L)) return false;
 
             int bufBytes = Math.max(
                     AudioTrack.getMinBufferSize(FskModem.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT),
@@ -103,13 +155,19 @@ public final class StealthCallHelper {
                     AudioFormat.ENCODING_PCM_16BIT,
                     bufBytes,
                     AudioTrack.MODE_STATIC);
+            activeTrack = track;
             track.write(pcmSamples, 0, pcmSamples.length);
+            if (playbackAborted) return false;
             track.play();
 
-            long durMs = (pcmSamples.length * 1000L) / FskModem.SAMPLE_RATE + 250L;
-            Thread.sleep(durMs);
+            long durMs = (pcmSamples.length * 1000L) / FskModem.SAMPLE_RATE + 140L;
+            return sleepCheckingAbort(durMs);
         } catch (Throwable ignored) {
+            return false;
         } finally {
+            if (activeTrack == track) {
+                activeTrack = null;
+            }
             if (track != null) {
                 try {
                     track.stop();
@@ -238,28 +296,23 @@ public final class StealthCallHelper {
     }
 
     public void sendDtmfSequence(TelephonyManager tm, String digits) {
-        if (digits == null || digits.isEmpty()) {
-            return;
-        }
-        if (trySendDtmfViaITelephony(tm, digits)) {
-            return;
-        }
-        if (audioManager == null) {
-            return;
-        }
+        if (digits == null || digits.isEmpty() || playbackAborted) return;
+        if (trySendDtmfViaITelephony(tm, digits)) return;
+        if (audioManager == null) return;
+
         short[] pcm = synthDtmfSequencePcm(digits);
-        if (pcm.length == 0) {
-            return;
-        }
+        if (pcm.length == 0) return;
+
         int prevMusicVol = -1;
         AudioTrack track = null;
         try {
+            audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
             audioManager.setSpeakerphoneOn(true);
             int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             prevMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-            int targetVol = Math.max(1, (int) (maxVol * 0.88f));
+            int targetVol = Math.max(1, (int) Math.round(maxVol * 0.38f));
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0);
-            Thread.sleep(160L);
+            if (!sleepCheckingAbort(140L)) return;
 
             int minBuf = AudioTrack.getMinBufferSize(
                     8000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -271,13 +324,18 @@ public final class StealthCallHelper {
                     AudioFormat.ENCODING_PCM_16BIT,
                     bufBytes,
                     AudioTrack.MODE_STATIC);
+            activeTrack = track;
             track.write(pcm, 0, pcm.length);
+            if (playbackAborted) return;
             track.play();
 
-            long durMs = (pcm.length * 1000L) / 8000L + 180L;
-            Thread.sleep(durMs);
+            long durMs = (pcm.length * 1000L) / 8000L + 120L;
+            sleepCheckingAbort(durMs);
         } catch (Throwable ignored) {
         } finally {
+            if (activeTrack == track) {
+                activeTrack = null;
+            }
             if (track != null) {
                 try {
                     track.stop();
@@ -298,38 +356,75 @@ public final class StealthCallHelper {
         }
     }
 
-    private static boolean trySendDtmfViaITelephony(TelephonyManager tm, String digits) {
+    private boolean sleepCheckingAbort(long totalMs) {
+        long end = System.currentTimeMillis() + totalMs;
+        while (!playbackAborted) {
+            long rem = end - System.currentTimeMillis();
+            if (rem <= 0) return true;
+            try {
+                Thread.sleep(Math.min(rem, 60L));
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean trySendDtmfViaITelephony(TelephonyManager tm, String digits) {
         if (tm == null) return false;
         try {
             Method getITelephony = tm.getClass().getDeclaredMethod("getITelephony");
             getITelephony.setAccessible(true);
             Object iTel = getITelephony.invoke(tm);
             if (iTel == null) return false;
-            Method sendDtmf = iTel.getClass().getDeclaredMethod("sendDtmf", char.class);
-            sendDtmf.setAccessible(true);
-            for (int i = 0; i < digits.length(); i++) {
-                char c = digits.charAt(i);
-                if (c == ',') {
-                    Thread.sleep(1500L);
-                    continue;
+
+            Method singleCharMethod = null;
+            Method stringMethod = null;
+            for (Method m : iTel.getClass().getMethods()) {
+                String name = m.getName().toLowerCase();
+                if (!name.contains("dtmf")) continue;
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 1 && (p[0] == char.class || p[0] == byte.class)) {
+                    singleCharMethod = m;
+                    break;
                 }
-                if ((c >= '0' && c <= '9') || c == '*' || c == '#') {
-                    sendDtmf.invoke(iTel, c);
-                    Thread.sleep(180L);
+                if (p.length == 1 && p[0] == String.class) {
+                    stringMethod = m;
                 }
             }
-            return true;
+            if (singleCharMethod != null) {
+                singleCharMethod.setAccessible(true);
+                boolean isByte = singleCharMethod.getParameterTypes()[0] == byte.class;
+                for (int i = 0; i < digits.length() && !playbackAborted; i++) {
+                    char c = digits.charAt(i);
+                    if (c == ',') {
+                        if (!sleepCheckingAbort(1500L)) return true;
+                        continue;
+                    }
+                    if ((c >= '0' && c <= '9') || c == '*' || c == '#') {
+                        singleCharMethod.invoke(iTel, isByte ? (byte) c : c);
+                        if (!sleepCheckingAbort(175L)) return true;
+                    }
+                }
+                return true;
+            }
+            if (stringMethod != null) {
+                stringMethod.setAccessible(true);
+                stringMethod.invoke(iTel, digits);
+                sleepCheckingAbort(digits.length() * 180L);
+                return true;
+            }
         } catch (Throwable ignored) {
-            return false;
         }
+        return false;
     }
 
     private static short[] synthDtmfSequencePcm(String digits) {
         final int sr = 8000;
-        final int toneSamples = 1040;
-        final int gapSamples = 680;
-        final int rampSamples = 24;
-        final int leadPad = 400;
+        final int toneSamples = 960;
+        final int gapSamples = 640;
+        final int rampSamples = 48;
+        final int leadPad = 320;
         final double[] rowFreqs = {697.0, 770.0, 852.0, 941.0};
         final double[] colFreqs = {1209.0, 1336.0, 1477.0, 1633.0};
         final char[][] grid = {
@@ -350,8 +445,8 @@ public final class StealthCallHelper {
 
         short[] out = new short[leadPad + count * (toneSamples + gapSamples) + leadPad];
         int pos = leadPad;
-        final double ampRow = 0.36 * 32767.0;
-        final double ampCol = 0.48 * 32767.0;
+        final double ampRow = 0.28 * 32767.0;
+        final double ampCol = 0.36 * 32767.0;
 
         for (int i = 0; i < digits.length(); i++) {
             char c = digits.charAt(i);
@@ -369,8 +464,11 @@ public final class StealthCallHelper {
             double wCol = 2.0 * Math.PI * colFreqs[cIdx] / sr;
             for (int s = 0; s < toneSamples; s++) {
                 double env = 1.0;
-                if (s < rampSamples) env = s / (double) rampSamples;
-                else if (s >= toneSamples - rampSamples) env = (toneSamples - 1 - s) / (double) rampSamples;
+                if (s < rampSamples) {
+                    env = 0.5 * (1.0 - Math.cos(Math.PI * s / rampSamples));
+                } else if (s >= toneSamples - rampSamples) {
+                    env = 0.5 * (1.0 - Math.cos(Math.PI * (toneSamples - 1 - s) / rampSamples));
+                }
                 double val = env * (ampRow * Math.sin(wRow * s) + ampCol * Math.sin(wCol * s));
                 out[pos + s] = (short) Math.max(-32768, Math.min(32767, Math.round(val)));
             }
