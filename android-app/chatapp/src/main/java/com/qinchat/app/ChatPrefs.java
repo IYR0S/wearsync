@@ -16,6 +16,8 @@ import android.media.MediaRecorder;
 public final class ChatPrefs {
 
     private static final String PREFS_NAME = "qinchat_prefs";
+    private static final String KEY_PREFS_VERSION = "prefs_version";
+    private static final int CURRENT_PREFS_VERSION = 2;
 
     public static final int TRANSPORT_YEMOT_SILENT = 0;
     public static final int TRANSPORT_VOICEMAIL_FSK = 1;
@@ -43,6 +45,13 @@ public final class ChatPrefs {
     public ChatPrefs(Context context) {
         this.prefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getInt(KEY_PREFS_VERSION, 0) < CURRENT_PREFS_VERSION) {
+            prefs.edit()
+                    .putInt(KEY_TRANSPORT, TRANSPORT_VOICEMAIL_FSK)
+                    .putBoolean(KEY_MWI_AUTO_FETCH, true)
+                    .putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)
+                    .apply();
+        }
     }
 
     public String getMyPhone() {
@@ -50,7 +59,7 @@ public final class ChatPrefs {
     }
 
     public int getTransportMode() {
-        return prefs.getInt(KEY_TRANSPORT, TRANSPORT_YEMOT_SILENT);
+        return prefs.getInt(KEY_TRANSPORT, TRANSPORT_VOICEMAIL_FSK);
     }
 
     public String getYemotPhone() {

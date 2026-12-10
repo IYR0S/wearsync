@@ -99,17 +99,17 @@
             android:layout_marginBottom="6dp">
 
             <RadioButton
-                android:id="@+id/rb_yemot_silent"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="ממסר שקט (מומלץ — 100% שקט ובחינם)"
-                android:textSize="11.5sp" />
-
-            <RadioButton
                 android:id="@+id/rb_voicemail_fsk"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="תא קולי FSK ישיר (151... / *151)"
+                android:text="תא קולי FSK ישיר (151... / *151 — ללא צלצול)"
+                android:textSize="11.5sp" />
+
+            <RadioButton
+                android:id="@+id/rb_yemot_silent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="ממסר ימות שקט (חלופה ללא תא קולי)"
                 android:textSize="11.5sp" />
         </RadioGroup>
 

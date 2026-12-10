@@ -435,14 +435,35 @@ public final class ChatTransportManager {
     }
 
     private void runVoicemailFskFetchWorker() {
-        long deadline = System.currentTimeMillis() + 38000L;
+        // On Israeli carrier voicemail (*151 Pelephone/Rami Levy), wait 3.5s for greeting then press '1' to play new message
+        if (!sleepWhileBusy(3500L)) return;
+        stealthHelper.sendDtmfSequence(telephonyManager, "1");
+        if (activeStealth) {
+            stealthHelper.enforceMuteInCall();
+        }
+
+        long startPollMs = System.currentTimeMillis();
+        long deadline = startPollMs + 40000L;
+        boolean sentSecondOne = false;
+
         while (busy && !opCompleted && System.currentTimeMillis() < deadline) {
-            if (!sleepWhileBusy(900L)) return;
+            if (!sleepWhileBusy(850L)) return;
             if (activeStealth) {
                 stealthHelper.enforceMuteInCall();
             }
+            // If carrier IVR had a two-level menu ("new messages: press 1"), nudge once at +7.5s
+            if (!sentSecondOne && (System.currentTimeMillis() - startPollMs) > 7500L) {
+                sentSecondOne = true;
+                stealthHelper.sendDtmfSequence(telephonyManager, "1");
+                if (activeStealth) {
+                    stealthHelper.enforceMuteInCall();
+                }
+            }
             String decoded = tryDecodeTailFsk();
             if (decoded != null && !decoded.trim().isEmpty()) {
+                // Press '7' (standard Pelephone/Rami Levy *151 delete key) so the same voicemail won't replay
+                stealthHelper.sendDtmfSequence(telephonyManager, "7");
+                sleepWhileBusy(350L);
                 handleVoicemailFskDecoded(decoded.trim());
                 return;
             }
