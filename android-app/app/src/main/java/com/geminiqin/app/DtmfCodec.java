@@ -16,7 +16,7 @@ import java.util.Map;
 public final class DtmfCodec {
 
     public static final String DEFAULT_PHONE = "0772224568";
-    public static final String DEFAULT_EXTENSION_PATH = "1,1";
+    public static final String DEFAULT_EXTENSION_PATH = "1,3";
     public static final int DEFAULT_INITIAL_PAUSES = 2;
 
     public static final char MODE_VOICE = '1';

@@ -69,8 +69,8 @@ class TestDtmfUplinkCodec(unittest.TestCase):
                 dtmf_codec.decode(corrupted_body)
 
     def test_default_dial_string(self):
-        dial = dtmf_codec.build_dial_string("0772224568", "1,1", 2, "שלום", dtmf_codec.MODE_DTMF_TEXT)
-        self.assertTrue(dial.startswith("0772224568,,1,1,,3"))
+        dial = dtmf_codec.build_dial_string("0772224568", "1,3", 2, "שלום", dtmf_codec.MODE_DTMF_TEXT)
+        self.assertTrue(dial.startswith("0772224568,,1,3,,3"))
         self.assertTrue(dial.endswith("#"))
         payload = dial.split(",,")[-1][:-1]
         mode, text = dtmf_codec.decode(payload)
