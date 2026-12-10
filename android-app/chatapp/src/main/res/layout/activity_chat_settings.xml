@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/settings_scroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:layoutDirection="rtl">
+
+    <LinearLayout
+        android:id="@+id/settings_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <TextView
+            android:id="@+id/txt_settings_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="6dp"
+            android:text="@string/settings_title"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <!-- Quick 1-Tap Identity Presets (Me vs Friend) -->
+        <TextView
+            android:id="@+id/lbl_identity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="בחירה מהירה — מי המכשיר הזה?"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_preset_me"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginLeft="4dp"
+                android:layout_weight="1"
+                android:padding="2dp"
+                android:text="055-6736912"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_preset_friend"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:padding="2dp"
+                android:text="050-4118442"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/lbl_my_phone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="המספר שלי (SIM במכשיר זה):"
+            android:textSize="11.5sp" />
+
+        <EditText
+            android:id="@+id/edit_my_phone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:inputType="phone"
+            android:singleLine="true"
+            android:textSize="13sp" />
+
+        <!-- Live Calculated Voicemail Box -->
+        <TextView
+            android:id="@+id/txt_vm_calc_summary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:padding="7dp"
+            android:textSize="11sp" />
+
+        <!-- Transport Mode -->
+        <TextView
+            android:id="@+id/lbl_transport"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="ערוץ שידור:"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rg_transport"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp">
+
+            <RadioButton
+                android:id="@+id/rb_yemot_silent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="ממסר שקט (מומלץ — 100% שקט ובחינם)"
+                android:textSize="11.5sp" />
+
+            <RadioButton
+                android:id="@+id/rb_voicemail_fsk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="תא קולי FSK ישיר (151... / *151)"
+                android:textSize="11.5sp" />
+        </RadioGroup>
+
+        <CheckBox
+            android:id="@+id/chk_mwi_auto"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="קליטה אוטומטית מהתא הקולי (MWI)"
+            android:textSize="11.5sp" />
+
+        <CheckBox
+            android:id="@+id/chk_stealth"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="מצב שקט ונסתר (הסתר חייגן + השתק קו)"
+            android:textSize="11.5sp" />
+
+        <CheckBox
+            android:id="@+id/chk_dark_mode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="מצב כהה (WhatsApp Dark)"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/lbl_poll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="בדיקת הודעות אוטומטית ברקע:"
+            android:textSize="11.5sp" />
+
+        <Spinner
+            android:id="@+id/spn_poll_interval"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp" />
+
+        <TextView
+            android:id="@+id/lbl_yemot_phone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="מספר מערכת ממסר (ימות):"
+            android:textSize="11.5sp" />
+
+        <EditText
+            android:id="@+id/edit_yemot_phone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:inputType="phone"
+            android:singleLine="true"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/lbl_yemot_ext"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="שלוחה:"
+                    android:textSize="11sp" />
+
+                <EditText
+                    android:id="@+id/edit_yemot_ext"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="text"
+                    android:singleLine="true"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/lbl_ad_sec"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="פרסומת (שנ'):"
+                    android:textSize="11sp" />
+
+                <EditText
+                    android:id="@+id/edit_ad_sec"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="number"
+                    android:singleLine="true"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/lbl_vm_sec"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="ביפ תא (שנ'):"
+                    android:textSize="11sp" />
+
+                <EditText
+                    android:id="@+id/edit_vm_sec"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="number"
+                    android:singleLine="true"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btn_save_chat_settings"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginTop="10dp"
+            android:text="@string/action_save"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</ScrollView>

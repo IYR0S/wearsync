@@ -1,4 +1,4 @@
-name: Build GeminiQin KitKat APK
+name: Build Gemini & WhatsApp FSK KitKat APKs
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-apk:
+  build-apks:
     runs-on: ubuntu-latest
 
     steps:
@@ -29,13 +29,20 @@ jobs:
       - name: Run Python Protocol & E2E Tests
         run: python3 tests/test_roundtrip.py
 
-      - name: Build Debug APK
+      - name: Build Both KitKat Debug APKs (Gemini + WhatsApp FSK)
         working-directory: android-app
-        run: gradle assembleDebug --stacktrace
+        run: gradle :app:assembleDebug :chatapp:assembleDebug --stacktrace
 
-      - name: Upload GeminiQin KitKat APK
+      - name: Upload Gemini KitKat APK
         uses: actions/upload-artifact@v4
         with:
-          name: GeminiQin-KitKat-APK
+          name: Gemini-KitKat-APK
           path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload WhatsApp FSK (QinChat) KitKat APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: QinChat-WhatsApp-KitKat-APK
+          path: android-app/chatapp/build/outputs/apk/debug/chatapp-debug.apk
           if-no-files-found: error

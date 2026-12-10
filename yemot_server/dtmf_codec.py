@@ -14,18 +14,32 @@ MODE_FSK = "2"
 MODE_DTMF_TEXT = "3"
 MODE_DTMF_MEDIUM = "4"
 MODE_DTMF_HIGH = "5"
+MODE_DTMF_RESET = "6"
+MODE_P2P_SEND = "7"
+MODE_P2P_FETCH = "8"
 
-VALID_MODES = (MODE_VOICE, MODE_FSK, MODE_DTMF_TEXT, MODE_DTMF_MEDIUM, MODE_DTMF_HIGH)
+SYNC_PREFIX = "0099"
+
+VALID_MODES = (
+    MODE_VOICE,
+    MODE_FSK,
+    MODE_DTMF_TEXT,
+    MODE_DTMF_MEDIUM,
+    MODE_DTMF_HIGH,
+    MODE_DTMF_RESET,
+    MODE_P2P_SEND,
+    MODE_P2P_FETCH,
+)
 
 # 27 Hebrew letters in Unicode order U+05D0..U+05EA (includes finals ךםןףץ)
 _HEBREW_CHARS = "".join(chr(c) for c in range(0x05D0, 0x05EB))
 _DIGITS = "0123456789"
 _ENGLISH = "abcdefghijklmnopqrstuvwxyz"
-_PUNCT = ".,?!:;-'\"()/+=@%\n_"
+_PUNCT = ".,?!:;-'\"()/+=@%\n_|"
 
-# Index 0 -> code "01", ..., index 81 -> code "82"
+# Index 0 -> code "01", ..., index 82 -> code "83"
 CHARSET = _HEBREW_CHARS + " " + _DIGITS + _ENGLISH + _PUNCT
-assert len(CHARSET) == 82, f"Expected 82 charset entries, got {len(CHARSET)}"
+assert len(CHARSET) == 83, f"Expected 83 charset entries, got {len(CHARSET)}"
 
 _CHAR_TO_CODE = {ch: f"{idx + 1:02d}" for idx, ch in enumerate(CHARSET)}
 _CODE_TO_CHAR = {f"{idx + 1:02d}": ch for idx, ch in enumerate(CHARSET)}
@@ -77,16 +91,12 @@ def encode(text: str, mode: str = MODE_DTMF_TEXT) -> str:
     return raw + compute_checksum(raw)
 
 
-def decode(payload: str) -> Tuple[str, str]:
-    """Decode and validate a DTMF digit payload into (mode, text).
+def encode_framed(text: str, mode: str = MODE_DTMF_TEXT) -> str:
+    """Encode with self-synchronizing 0099 prefix (tolerant of stray leading IVR digits)."""
+    return SYNC_PREFIX + encode(text, mode)
 
-    Raises ValueError on malformed payload or checksum mismatch.
-    """
-    if not payload:
-        raise ValueError("Empty DTMF payload")
 
-    # Strip any trailing '#' or whitespace that telephony gateways may leave
-    cleaned = payload.strip().rstrip("#")
+def _decode_strict(cleaned: str) -> Tuple[str, str]:
     if len(cleaned) < 3:
         raise ValueError(f"Payload too short: {len(cleaned)}")
     if not cleaned.isdigit():
@@ -115,6 +125,32 @@ def decode(payload: str) -> Tuple[str, str]:
         chars.append(_CODE_TO_CHAR[code])
 
     return mode, "".join(chars)
+
+
+def decode(payload: str) -> Tuple[str, str]:
+    """Decode and validate a DTMF digit payload into (mode, text).
+
+    Supports both direct payloads and self-synchronizing '0099' framed payloads
+    (ignoring any stray leading IVR navigation digits before '0099').
+    Raises ValueError on malformed payload or checksum mismatch.
+    """
+    if not payload:
+        raise ValueError("Empty DTMF payload")
+
+    cleaned = payload.strip().rstrip("#")
+    # First try locating a 0099 sync prefix if present (scans from rightmost to leftmost)
+    search_end = len(cleaned)
+    while True:
+        idx = cleaned.rfind(SYNC_PREFIX, 0, search_end)
+        if idx < 0:
+            break
+        candidate = cleaned[idx + len(SYNC_PREFIX) :]
+        try:
+            return _decode_strict(candidate)
+        except ValueError:
+            search_end = idx
+
+    return _decode_strict(cleaned)
 
 
 def build_dial_string(

@@ -77,6 +77,24 @@ class TestDtmfUplinkCodec(unittest.TestCase):
         self.assertEqual(mode, dtmf_codec.MODE_DTMF_TEXT)
         self.assertEqual(text, "שלום")
 
+    def test_v2_sync_prefix_and_stray_leading_digits(self):
+        p2p_text = "0504118442|שלום אחי מה נשמע?"
+        raw = dtmf_codec.encode(p2p_text, mode=dtmf_codec.MODE_P2P_SEND)
+        framed = "110099" + raw  # simulates stray IVR extension digits before 0099 sync
+        mode, text = dtmf_codec.decode(framed)
+        self.assertEqual(mode, dtmf_codec.MODE_P2P_SEND)
+        self.assertEqual(text, p2p_text)
+
+        reset_framed = "0099" + dtmf_codec.encode("שאלה חדשה", mode=dtmf_codec.MODE_DTMF_RESET)
+        r_mode, r_text = dtmf_codec.decode(reset_framed)
+        self.assertEqual(r_mode, dtmf_codec.MODE_DTMF_RESET)
+        self.assertEqual(r_text, "שאלה חדשה")
+
+        fetch_framed = "0099" + dtmf_codec.encode("0556736912", mode=dtmf_codec.MODE_P2P_FETCH)
+        f_mode, f_text = dtmf_codec.decode(fetch_framed)
+        self.assertEqual(f_mode, dtmf_codec.MODE_P2P_FETCH)
+        self.assertEqual(f_text, "0556736912")
+
 
 class TestDownlinkModems(unittest.TestCase):
     def test_dtmf_wav_roundtrip_under_gsm_noise(self):

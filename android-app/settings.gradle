@@ -1,2 +1,3 @@
-rootProject.name = "GeminiQin"
+rootProject.name = "GeminiQinSuite"
 include ':app'
+include ':chatapp'

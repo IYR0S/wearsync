@@ -15,8 +15,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Hebrew Gemini Settings screen supporting Hydrogen Light & Dark themes,
- * thinking level selection, post-key-1 ad delay, and DTMF/FSK/Voice mode defaults.
+ * Hebrew Gemini Settings screen v2.0:
+ *   - Hydrogen Light / Dark theme
+ *   - Wi-Fi Stealth Mode (hides dialer & mutes line audio — ON by default)
+ *   - Default extension 1,1 on 0772224568, 24s ad delay (auto-skipped for 14m)
+ *   - Gemini 4 Hydrogen Thinking Level (LOW / MEDIUM / HIGH)
  */
 public final class SettingsActivity extends Activity {
 
@@ -48,6 +51,7 @@ public final class SettingsActivity extends Activity {
     private TextView btnBack;
     private TextView txtDialPreview;
     private Spinner spinnerTheme;
+    private Spinner spinnerStealth;
     private EditText editPhone;
     private EditText editExtension;
     private EditText editPauses;
@@ -71,6 +75,7 @@ public final class SettingsActivity extends Activity {
         btnBack = (TextView) findViewById(R.id.btn_back);
         txtDialPreview = (TextView) findViewById(R.id.txt_dial_preview);
         spinnerTheme = (Spinner) findViewById(R.id.spinner_theme);
+        spinnerStealth = (Spinner) findViewById(R.id.spinner_stealth);
         editPhone = (EditText) findViewById(R.id.edit_phone);
         editExtension = (EditText) findViewById(R.id.edit_extension);
         editPauses = (EditText) findViewById(R.id.edit_pauses);
@@ -131,7 +136,7 @@ public final class SettingsActivity extends Activity {
         txtDialPreview.setTextColor(t.accent);
 
         int[] labelIds = new int[]{
-                R.id.lbl_theme, R.id.lbl_phone, R.id.lbl_ext,
+                R.id.lbl_theme, R.id.lbl_stealth, R.id.lbl_phone, R.id.lbl_ext,
                 R.id.lbl_pauses, R.id.lbl_thinking, R.id.lbl_mode, R.id.lbl_audio
         };
         for (int id : labelIds) {
@@ -144,7 +149,7 @@ public final class SettingsActivity extends Activity {
             et.setTextColor(t.textPrimary);
         }
 
-        Spinner[] spinners = new Spinner[]{spinnerTheme, spinnerThinking, spinnerMode, spinnerAudioSource};
+        Spinner[] spinners = new Spinner[]{spinnerTheme, spinnerStealth, spinnerThinking, spinnerMode, spinnerAudioSource};
         for (Spinner sp : spinners) {
             sp.setBackground(t.makeFocusablePill(this, t.surface, t.surfacePressed, t.divider, 10f));
         }
@@ -164,6 +169,15 @@ public final class SettingsActivity extends Activity {
                 this, android.R.layout.simple_spinner_item, themeLabels);
         themeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinnerTheme.setAdapter(themeAdapter);
+
+        String[] stealthLabels = new String[]{
+                getString(R.string.stealth_opt_on),
+                getString(R.string.stealth_opt_off)
+        };
+        ArrayAdapter<String> stealthAdapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, stealthLabels);
+        stealthAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerStealth.setAdapter(stealthAdapter);
 
         String[] thinkingLabels = new String[]{
                 getString(R.string.think_opt_low),
@@ -199,6 +213,7 @@ public final class SettingsActivity extends Activity {
 
     private void loadValues() {
         spinnerTheme.setSelection(prefs.isDarkMode() ? 1 : 0);
+        spinnerStealth.setSelection(prefs.isStealthMode() ? 0 : 1);
         editPhone.setText(prefs.getPhone());
         editExtension.setText(prefs.getExtensionPath());
         editPauses.setText(String.valueOf(prefs.getAdDelaySeconds()));
@@ -235,6 +250,7 @@ public final class SettingsActivity extends Activity {
         txtDialPreview.setText(getString(
                 R.string.settings_dial_preview_fmt,
                 prefs.getPhone(),
+                prefs.getExtensionPath(),
                 prefs.getAdDelaySeconds()));
     }
 
@@ -250,6 +266,7 @@ public final class SettingsActivity extends Activity {
         int modeIdx = Math.max(0, Math.min(MODE_VALUES.length - 1, spinnerMode.getSelectedItemPosition()));
         int srcIdx = Math.max(0, Math.min(AUDIO_SOURCE_VALUES.length - 1, spinnerAudioSource.getSelectedItemPosition()));
         boolean darkMode = (spinnerTheme.getSelectedItemPosition() == 1);
+        boolean stealthMode = (spinnerStealth.getSelectedItemPosition() == 0);
 
         prefs.saveAll(
                 phone,
@@ -258,7 +275,9 @@ public final class SettingsActivity extends Activity {
                 MODE_VALUES[modeIdx],
                 THINKING_VALUES[thinkIdx],
                 AUDIO_SOURCE_VALUES[srcIdx],
-                darkMode);
+                darkMode,
+                stealthMode);
+        prefs.clearAdCache();
         Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show();
         finish();
     }
@@ -271,6 +290,7 @@ public final class SettingsActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         dbHelper.clearAllMessages();
+                        prefs.requestServerReset();
                         Toast.makeText(SettingsActivity.this, R.string.settings_cleared, Toast.LENGTH_SHORT).show();
                     }
                 })

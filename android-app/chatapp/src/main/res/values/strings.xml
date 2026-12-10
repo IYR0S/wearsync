@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WhatsApp FSK</string>
+    <string name="settings_title">הגדרות WhatsApp FSK</string>
+    <string name="hint_message">הודעה</string>
+    <string name="btn_send">➤</string>
+    <string name="btn_sync">↻</string>
+    <string name="btn_add">+</string>
+    <string name="btn_settings">⚙</string>
+    <string name="btn_back">→</string>
+    <string name="status_online">מחובר</string>
+    <string name="transport_badge_silent">שקט</string>
+    <string name="transport_badge_vm">תא קולי</string>
+    <string name="dialog_add_contact_title">איש קשר חדש</string>
+    <string name="hint_contact_name">שם (למשל: דוד)</string>
+    <string name="hint_contact_phone">מספר טלפון (05XXXXXXXX)</string>
+    <string name="action_save">שמור</string>
+    <string name="action_cancel">ביטול</string>
+    <string name="action_clear_chat">נקה שיחה</string>
+</resources>

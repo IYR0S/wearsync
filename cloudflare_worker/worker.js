@@ -22,12 +22,26 @@ const MODE_FSK = "2";
 const MODE_DTMF_LOW = "3";
 const MODE_DTMF_MEDIUM = "4";
 const MODE_DTMF_HIGH = "5";
+const MODE_DTMF_RESET = "6";
+const MODE_P2P_SEND = "7";
+const MODE_P2P_FETCH = "8";
 
-const VALID_MODES = new Set([MODE_VOICE, MODE_FSK, MODE_DTMF_LOW, MODE_DTMF_MEDIUM, MODE_DTMF_HIGH]);
+const SYNC_PREFIX = "0099";
 
-// 82-char uplink table (01..82): 27 Hebrew (U+05D0..U+05EA) + space + 0-9 + a-z + punct
+const VALID_MODES = new Set([
+  MODE_VOICE,
+  MODE_FSK,
+  MODE_DTMF_LOW,
+  MODE_DTMF_MEDIUM,
+  MODE_DTMF_HIGH,
+  MODE_DTMF_RESET,
+  MODE_P2P_SEND,
+  MODE_P2P_FETCH,
+]);
+
+// 83-char uplink table (01..83): 27 Hebrew (U+05D0..U+05EA) + space + 0-9 + a-z + punct + '|'
 const HEBREW_CHARS = Array.from({ length: 27 }, (_, i) => String.fromCharCode(0x05d0 + i)).join("");
-const CHARSET = HEBREW_CHARS + " 0123456789abcdefghijklmnopqrstuvwxyz.,?!:;-'\"()/+=@%\n_";
+const CHARSET = HEBREW_CHARS + " 0123456789abcdefghijklmnopqrstuvwxyz.,?!:;-'\"()/+=@%\n_|";
 
 const CODE_TO_CHAR = new Map();
 for (let i = 0; i < CHARSET.length; i++) {
@@ -61,8 +75,21 @@ const SYSTEM_PROMPT_VOICE =
   "אתה Gemini, עוזר אישי חכם הפועל על טלפון מקשים דרך שיחת טלפון קולית. " +
   "ענה תמיד בעברית טבעית, ברורה וקצרה שמתאימה להקראה קולית, ללא אימוג'ים וללא סימני עיצוב.";
 
-// Short-lived in-isolate conversation memory (assistant replies per callId/phone)
-const CALL_MEMORY = new Map();
+// Per-phone Gemini multi-turn conversation history (persists across silent calls in same isolate)
+const PHONE_HISTORY = new Map();
+// P2P WhatsApp FSK/DTMF inboxes keyed by normalized 10-digit Israeli phone (optional KV + memory fallback)
+const P2P_INBOXES = new Map();
+
+function normalizePhone(raw) {
+  let digits = String(raw || "").replace(/\D/g, "");
+  if (digits.startsWith("972") && digits.length >= 11) {
+    digits = "0" + digits.slice(3);
+  }
+  if (digits.length === 9 && digits.startsWith("5")) {
+    digits = "0" + digits;
+  }
+  return digits;
+}
 
 function getThinkingLevel(mode) {
   if (mode === MODE_DTMF_HIGH) return "HIGH";
@@ -78,9 +105,7 @@ function computeChecksum(digits) {
   return String(sum % 100).padStart(2, "0");
 }
 
-function decodeDtmfPayload(payload) {
-  if (!payload) throw new Error("Empty payload");
-  const cleaned = payload.trim().replace(/#+$/, "");
+function decodeDtmfStrict(cleaned) {
   if (cleaned.length < 3 || !/^\d+$/.test(cleaned) || (cleaned.length - 3) % 2 !== 0) {
     throw new Error("Malformed payload");
   }
@@ -100,6 +125,24 @@ function decodeDtmfPayload(payload) {
     text += ch;
   }
   return { mode, text };
+}
+
+function decodeDtmfPayload(payload) {
+  if (!payload) throw new Error("Empty payload");
+  const cleaned = payload.trim().replace(/#+$/, "");
+  // Scan for self-synchronizing '0099' prefix (tolerates stray leading IVR digits!)
+  let searchEnd = cleaned.length;
+  while (searchEnd >= SYNC_PREFIX.length) {
+    const idx = cleaned.lastIndexOf(SYNC_PREFIX, searchEnd - SYNC_PREFIX.length);
+    if (idx < 0) break;
+    const candidate = cleaned.slice(idx + SYNC_PREFIX.length);
+    try {
+      return decodeDtmfStrict(candidate);
+    } catch (_) {
+      searchEnd = idx;
+    }
+  }
+  return decodeDtmfStrict(cleaned);
 }
 
 function crc16Ccitt(bytes) {
@@ -470,6 +513,58 @@ function extractTurnPayloads(params) {
   return turns;
 }
 
+async function pushP2PMessage(env, recipientPhone, senderPhone, messageText) {
+  const to = normalizePhone(recipientPhone);
+  const from = normalizePhone(senderPhone) || "0000000000";
+  if (!to) return;
+  const entry = { from, text: messageText, ts: Date.now() };
+
+  if (env && env.QINCHAT_KV) {
+    try {
+      const key = `inbox:${to}`;
+      const existing = (await env.QINCHAT_KV.get(key, "json")) || [];
+      existing.push(entry);
+      while (existing.length > 20) existing.shift();
+      await env.QINCHAT_KV.put(key, JSON.stringify(existing), { expirationTtl: 86400 * 7 });
+      return;
+    } catch (_) {}
+  }
+
+  const list = P2P_INBOXES.get(to) || [];
+  list.push(entry);
+  while (list.length > 20) list.shift();
+  if (P2P_INBOXES.size > 200) P2P_INBOXES.clear();
+  P2P_INBOXES.set(to, list);
+}
+
+async function popP2PMessage(env, ownerPhone) {
+  const me = normalizePhone(ownerPhone);
+  if (!me) return null;
+
+  if (env && env.QINCHAT_KV) {
+    try {
+      const key = `inbox:${me}`;
+      const existing = (await env.QINCHAT_KV.get(key, "json")) || [];
+      if (existing.length === 0) return null;
+      const first = existing.shift();
+      await env.QINCHAT_KV.put(key, JSON.stringify(existing), { expirationTtl: 86400 * 7 });
+      return first;
+    } catch (_) {}
+  }
+
+  const list = P2P_INBOXES.get(me);
+  if (!list || list.length === 0) return null;
+  const first = list.shift();
+  P2P_INBOXES.set(me, list);
+  return first;
+}
+
+function buildDtmfHangupResponse(text, maxBytes = 72) {
+  const packed = packHebrewText(text, maxBytes);
+  const fileList = buildYemotDtmfFileList(packed);
+  return textResponse(`id_list_message=${fileList}&go_to_folder=hangup`, 200);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -489,7 +584,9 @@ export default {
       return new Response(
         JSON.stringify(
           {
+            version: "2.0",
             hasKey,
+            hasKv: Boolean(env && env.QINCHAT_KV),
             ok: res.ok,
             model: res.model || null,
             thinkingLevel: res.thinkingLevel || null,
@@ -537,67 +634,80 @@ export default {
 
       const turns = extractTurnPayloads(params);
 
-      // Step 1: Call just entered extension 1/3 -> play ready.wav (D*D beacon) & read m1
+      // Step 1: Call entered extension -> play ready.wav (D*D) & collect m1 (max=*, min=6, sec_wait=3 -> ZERO '#' needed!)
       if (turns.length === 0) {
-        return textResponse("read=f-ready=m1,no,240,3,35,No,no,no,,,,,,", 200);
+        return textResponse("read=f-ready=m1,no,*,6,3,No,no,no,,,,,,", 200);
       }
 
-      // Decode latest turn payload
+      const callerPhone = normalizePhone(params.get("ApiPhone") || "");
       const currentTurn = turns[turns.length - 1];
       let decoded;
       try {
         decoded = decodeDtmfPayload(currentTurn.raw);
       } catch (_) {
-        // Re-prompt cleanly on same call without dropping the user!
+        // Re-prompt cleanly if partial digits arrived early
         const retryParam = `m${currentTurn.index + 1}`;
-        return textResponse(
-          `id_list_message=t-שגיאה בקליטה&read=f-ready=${retryParam},no,240,3,45,No,no,no,,,,,,`,
-          200
-        );
+        return textResponse(`read=f-ready=${retryParam},no,*,6,3,No,no,no,,,,,,`, 200);
       }
 
-      // Reconstruct multi-turn conversation history across this call
-      const callKey = (params.get("ApiCallId") || params.get("ApiPhone") || "anon").trim();
-      const savedReplies = CALL_MEMORY.get(callKey) || [];
-      const contents = [];
-      for (let i = 0; i < turns.length; i++) {
-        try {
-          const tDec = decodeDtmfPayload(turns[i].raw);
-          const uText = tDec.text.trim() || "שלום";
-          contents.push({ role: "user", parts: [{ text: uText }] });
-          if (i < turns.length - 1 && savedReplies[i]) {
-            contents.push({ role: "model", parts: [{ text: savedReplies[i] }] });
+      // === QinChat P2P WhatsApp Relay: Mode '7' (Send) ===
+      if (decoded.mode === MODE_P2P_SEND) {
+        const sep = decoded.text.indexOf("|");
+        if (sep > 0) {
+          const recipient = decoded.text.slice(0, sep).trim();
+          const msgBody = decoded.text.slice(sep + 1).trim();
+          if (recipient && msgBody) {
+            await pushP2PMessage(env, recipient, callerPhone, msgBody);
           }
-        } catch (_) {}
-      }
-      if (contents.length === 0) {
-        contents.push({ role: "user", parts: [{ text: decoded.text.trim() || "שלום" }] });
+        }
+        // Piggyback check: if sender also has an unread message waiting, return it right away!
+        const incoming = await popP2PMessage(env, callerPhone);
+        if (incoming) {
+          return buildDtmfHangupResponse(`MSG|${incoming.from}|${incoming.text}`, 80);
+        }
+        return buildDtmfHangupResponse("OK", 16);
       }
 
-      const result = await callGeminiWithFallback(contents, decoded.mode, env);
+      // === QinChat P2P WhatsApp Relay: Mode '8' (Fetch Unread) ===
+      if (decoded.mode === MODE_P2P_FETCH) {
+        const requestedOwner = normalizePhone(decoded.text);
+        const inboxOwner = requestedOwner.length >= 9 ? requestedOwner : callerPhone;
+        const incoming = await popP2PMessage(env, inboxOwner);
+        if (incoming) {
+          return buildDtmfHangupResponse(`MSG|${incoming.from}|${incoming.text}`, 80);
+        }
+        return buildDtmfHangupResponse("EMPTY", 16);
+      }
+
+      // === Gemini 4 AI Chat (Modes '1'..'6') with persistent ApiPhone history ===
+      const histKey = callerPhone || (params.get("ApiCallId") || "anon").trim();
+      let history = PHONE_HISTORY.get(histKey) || [];
+      if (decoded.mode === MODE_DTMF_RESET) {
+        history = [];
+      }
+
+      const userPrompt = decoded.text.trim() || "שלום";
+      const contents = [
+        ...history.slice(-12),
+        { role: "user", parts: [{ text: userPrompt }] },
+      ];
+
+      const effectiveMode = decoded.mode === MODE_DTMF_RESET ? MODE_DTMF_LOW : decoded.mode;
+      const result = await callGeminiWithFallback(contents, effectiveMode, env);
       const reply = result.reply;
 
-      // Save assistant reply for next turn in this call
-      savedReplies[turns.length - 1] = reply;
-      if (CALL_MEMORY.size > 200) CALL_MEMORY.clear();
-      CALL_MEMORY.set(callKey, savedReplies);
+      history.push({ role: "user", parts: [{ text: userPrompt }] });
+      history.push({ role: "model", parts: [{ text: reply }] });
+      while (history.length > 16) history.shift();
+      if (PHONE_HISTORY.size > 200) PHONE_HISTORY.clear();
+      PHONE_HISTORY.set(histKey, history);
 
-      const nextParam = `m${currentTurn.index + 1}`;
-      // Chain reply + next read (keeps the call OPEN for seamless multi-turn chat!)
-      if (decoded.mode === MODE_VOICE) {
+      if (effectiveMode === MODE_VOICE) {
         const tts = sanitizeForYemotTts(reply);
-        return textResponse(
-          `id_list_message=t-${tts}&read=f-ready=${nextParam},no,240,3,60,No,no,no,,,,,,`,
-          200
-        );
+        return textResponse(`id_list_message=t-${tts}&go_to_folder=hangup`, 200);
       }
 
-      const packed = packHebrewText(reply, 72);
-      const fileList = buildYemotDtmfFileList(packed);
-      return textResponse(
-        `id_list_message=${fileList}&read=f-ready=${nextParam},no,240,3,60,No,no,no,,,,,,`,
-        200
-      );
+      return buildDtmfHangupResponse(reply, 72);
     }
 
     return textResponse("Not Found", 404);
