@@ -8,10 +8,14 @@ import java.util.Map;
  *
  * Encodes Hebrew (א-ת including finals ךםןףץ), space, digits 0-9, lowercase
  * English a-z, and punctuation into 2-digit DTMF codes (01..82), prefixed by
- * mode digit ('1'=Voice, '2'=FSK, '3'=DTMF Text) and suffixed with a 2-digit
- * checksum (sum of digits % 100).
+ * mode/thinking digit and suffixed with a 2-digit checksum (sum of digits % 100):
+ *   '1' = Voice (Yemot TTS)
+ *   '2' = FSK Text (LOW thinking)
+ *   '3' = DTMF Text — Gemini 4 Hydrogen Thinking: LOW (מהיר)
+ *   '4' = DTMF Text — Gemini 4 Hydrogen Thinking: MEDIUM (מאוזן)
+ *   '5' = DTMF Text — Gemini 4 Hydrogen Thinking: HIGH (עמוק)
  *
- * Exact protocol mirror of yemot_server/dtmf_codec.py.
+ * Exact protocol mirror of cloudflare_worker/worker.js & yemot_server/dtmf_codec.py.
  */
 public final class DtmfCodec {
 
@@ -22,6 +26,8 @@ public final class DtmfCodec {
     public static final char MODE_VOICE = '1';
     public static final char MODE_FSK = '2';
     public static final char MODE_DTMF_TEXT = '3';
+    public static final char MODE_DTMF_MEDIUM = '4';
+    public static final char MODE_DTMF_HIGH = '5';
     public static final char DEFAULT_MODE = MODE_DTMF_TEXT;
 
     private static final String CHARSET;
@@ -30,7 +36,6 @@ public final class DtmfCodec {
 
     static {
         StringBuilder sb = new StringBuilder(82);
-        // 27 Hebrew letters U+05D0..U+05EA (includes finals ךםןףץ)
         for (int cp = 0x05D0; cp <= 0x05EA; cp++) {
             sb.append((char) cp);
         }
@@ -50,6 +55,20 @@ public final class DtmfCodec {
     }
 
     private DtmfCodec() {
+    }
+
+    public static boolean isValidMode(char mode) {
+        return mode == MODE_VOICE
+                || mode == MODE_FSK
+                || mode == MODE_DTMF_TEXT
+                || mode == MODE_DTMF_MEDIUM
+                || mode == MODE_DTMF_HIGH;
+    }
+
+    public static boolean isDtmfTextMode(char mode) {
+        return mode == MODE_DTMF_TEXT
+                || mode == MODE_DTMF_MEDIUM
+                || mode == MODE_DTMF_HIGH;
     }
 
     public static String normalizeText(String text) {
@@ -101,7 +120,7 @@ public final class DtmfCodec {
     }
 
     public static String encode(String text, char mode) {
-        if (mode != MODE_VOICE && mode != MODE_FSK && mode != MODE_DTMF_TEXT) {
+        if (!isValidMode(mode)) {
             throw new IllegalArgumentException("Invalid reply mode: " + mode);
         }
         String cleaned = normalizeText(text);
@@ -148,14 +167,5 @@ public final class DtmfCodec {
         dial.append(payload);
         dial.append('#');
         return dial.toString();
-    }
-
-    public static String buildDialUriString(
-            String phone,
-            String extensionPath,
-            int initialPauses,
-            String text,
-            char mode) {
-        return "tel:" + buildDialString(phone, extensionPath, initialPauses, text, mode);
     }
 }

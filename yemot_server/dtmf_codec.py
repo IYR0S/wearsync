@@ -12,8 +12,10 @@ from typing import Tuple
 MODE_VOICE = "1"
 MODE_FSK = "2"
 MODE_DTMF_TEXT = "3"
+MODE_DTMF_MEDIUM = "4"
+MODE_DTMF_HIGH = "5"
 
-VALID_MODES = (MODE_VOICE, MODE_FSK, MODE_DTMF_TEXT)
+VALID_MODES = (MODE_VOICE, MODE_FSK, MODE_DTMF_TEXT, MODE_DTMF_MEDIUM, MODE_DTMF_HIGH)
 
 # 27 Hebrew letters in Unicode order U+05D0..U+05EA (includes finals ךםןףץ)
 _HEBREW_CHARS = "".join(chr(c) for c in range(0x05D0, 0x05EB))

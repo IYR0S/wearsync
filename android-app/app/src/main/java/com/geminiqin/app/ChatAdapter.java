@@ -129,8 +129,7 @@ public final class ChatAdapter extends BaseAdapter {
             v = inflater.inflate(R.layout.item_message_ai, parent, false);
         }
         View container = v.findViewById(R.id.ai_item_container);
-        container.setBackground(theme.makeFocusablePill(
-                context, 0x00000000, theme.surface, 0, 12f));
+        container.setBackground(theme.makeAiBubble(context));
         TextView txt = (TextView) v.findViewById(R.id.txt_ai_message);
         txt.setTextColor(theme.textPrimary);
         txt.setText(msg.text);

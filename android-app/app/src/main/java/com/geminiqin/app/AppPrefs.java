@@ -5,31 +5,37 @@ import android.content.SharedPreferences;
 import android.media.MediaRecorder;
 
 /**
- * SharedPreferences wrapper for GeminiQin with:
- *   - Default Yemot number 0772224568, extension 1,1 (Gemini Deep)
- *   - Configurable Ad Delay (seconds) to account for Yemot opening commercials
- *   - Auto-speak typed text via TTS into voice calls
- *   - Light & Dark Gemini theme persistence
+ * SharedPreferences wrapper for GeminiQin v1.5+:
+ *   - Default Yemot number 0772224568, extension 1,3 (DTMF API)
+ *   - Ad Delay (seconds) placed AFTER pressing '1' (matching Yemot ad behavior)
+ *   - Gemini 4 Hydrogen Thinking Level: LOW ('3'), MEDIUM ('4'), HIGH ('5')
+ *   - Light/Dark theme persistence (defaults to Light matching the Hydrogen reference)
  */
 public final class AppPrefs {
 
     private static final String PREFS_NAME = "geminiqin_prefs";
     private static final String KEY_PREFS_VERSION = "prefs_version";
-    private static final int CURRENT_PREFS_VERSION = 5;
+    private static final int CURRENT_PREFS_VERSION = 6;
 
     private static final String KEY_PHONE = "yemot_phone";
     private static final String KEY_EXT_PATH = "extension_path";
     private static final String KEY_AD_DELAY_SEC = "ad_delay_sec";
     private static final String KEY_REPLY_MODE = "reply_mode";
+    private static final String KEY_THINKING_LEVEL = "thinking_level";
     private static final String KEY_AUDIO_SOURCE = "audio_source";
     private static final String KEY_DARK_MODE = "dark_mode";
 
+    public static final int THINKING_LOW = 0;    // Mode '3' — מהיר
+    public static final int THINKING_MEDIUM = 1; // Mode '4' — מאוזן
+    public static final int THINKING_HIGH = 2;   // Mode '5' — עמוק
+
     public static final String DEFAULT_PHONE = DtmfCodec.DEFAULT_PHONE; // 0772224568
     public static final String DEFAULT_EXT_PATH = DtmfCodec.DEFAULT_EXTENSION_PATH; // 1,3
-    public static final int DEFAULT_AD_DELAY_SEC = 15; // Typical Yemot opening ad duration (0 = manual)
-    public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_DTMF_TEXT; // '3' (DTMF Text)
+    public static final int DEFAULT_AD_DELAY_SEC = 15; // Wait AFTER pressing 1
+    public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_DTMF_TEXT; // '3'
+    public static final int DEFAULT_THINKING_LEVEL = THINKING_LOW;
     public static final int DEFAULT_AUDIO_SOURCE = MediaRecorder.AudioSource.VOICE_CALL;
-    public static final boolean DEFAULT_DARK_MODE = true;
+    public static final boolean DEFAULT_DARK_MODE = false; // Crisp Hydrogen Light theme by default (toggleable)
 
     private final SharedPreferences prefs;
 
@@ -42,14 +48,14 @@ public final class AppPrefs {
     private void migrateIfNeeded() {
         int ver = prefs.getInt(KEY_PREFS_VERSION, 0);
         if (ver < CURRENT_PREFS_VERSION) {
-            boolean keepDark = prefs.getBoolean(KEY_DARK_MODE, DEFAULT_DARK_MODE);
             prefs.edit()
                     .putString(KEY_PHONE, DEFAULT_PHONE)
                     .putString(KEY_EXT_PATH, DEFAULT_EXT_PATH)
                     .putInt(KEY_AD_DELAY_SEC, DEFAULT_AD_DELAY_SEC)
                     .putString(KEY_REPLY_MODE, String.valueOf(DEFAULT_REPLY_MODE))
+                    .putInt(KEY_THINKING_LEVEL, DEFAULT_THINKING_LEVEL)
                     .putInt(KEY_AUDIO_SOURCE, DEFAULT_AUDIO_SOURCE)
-                    .putBoolean(KEY_DARK_MODE, keepDark)
+                    .putBoolean(KEY_DARK_MODE, DEFAULT_DARK_MODE)
                     .putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)
                     .apply();
         }
@@ -71,11 +77,35 @@ public final class AppPrefs {
         String s = prefs.getString(KEY_REPLY_MODE, String.valueOf(DEFAULT_REPLY_MODE));
         if (s != null && s.length() > 0) {
             char c = s.charAt(0);
-            if (c == DtmfCodec.MODE_VOICE || c == DtmfCodec.MODE_FSK || c == DtmfCodec.MODE_DTMF_TEXT) {
+            if (DtmfCodec.isValidMode(c)) {
                 return c;
             }
         }
         return DEFAULT_REPLY_MODE;
+    }
+
+    /**
+     * Returns the effective DTMF mode digit combining reply mode + Gemini 4 thinking level.
+     */
+    public char getEffectiveMode() {
+        char base = getReplyMode();
+        if (base == DtmfCodec.MODE_VOICE || base == DtmfCodec.MODE_FSK) {
+            return base;
+        }
+        int level = getThinkingLevel();
+        if (level == THINKING_HIGH) return DtmfCodec.MODE_DTMF_HIGH;
+        if (level == THINKING_MEDIUM) return DtmfCodec.MODE_DTMF_MEDIUM;
+        return DtmfCodec.MODE_DTMF_TEXT;
+    }
+
+    public int getThinkingLevel() {
+        int val = prefs.getInt(KEY_THINKING_LEVEL, DEFAULT_THINKING_LEVEL);
+        return Math.max(THINKING_LOW, Math.min(THINKING_HIGH, val));
+    }
+
+    public void setThinkingLevel(int level) {
+        int clamped = Math.max(THINKING_LOW, Math.min(THINKING_HIGH, level));
+        prefs.edit().putInt(KEY_THINKING_LEVEL, clamped).apply();
     }
 
     public int getAudioSource() {
@@ -99,17 +129,20 @@ public final class AppPrefs {
             String extPath,
             int adDelaySec,
             char replyMode,
+            int thinkingLevel,
             int audioSource,
             boolean darkMode) {
         String cleanPhone = (phone == null || phone.trim().isEmpty()) ? DEFAULT_PHONE : phone.trim();
         String cleanExt = extPath == null ? "" : extPath.trim();
         int clampedDelay = Math.max(0, Math.min(60, adDelaySec));
+        int clampedThink = Math.max(THINKING_LOW, Math.min(THINKING_HIGH, thinkingLevel));
 
         prefs.edit()
                 .putString(KEY_PHONE, cleanPhone)
                 .putString(KEY_EXT_PATH, cleanExt)
                 .putInt(KEY_AD_DELAY_SEC, clampedDelay)
                 .putString(KEY_REPLY_MODE, String.valueOf(replyMode))
+                .putInt(KEY_THINKING_LEVEL, clampedThink)
                 .putInt(KEY_AUDIO_SOURCE, audioSource)
                 .putBoolean(KEY_DARK_MODE, darkMode)
                 .putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)

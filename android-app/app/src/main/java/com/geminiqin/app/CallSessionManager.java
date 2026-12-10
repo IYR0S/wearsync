@@ -19,30 +19,39 @@ import java.io.IOException;
 import java.util.Arrays;
 
 /**
- * Pure DTMF-first Call Session Manager for Xiaomi Qin 1s+ (Android 4.4.4 KitKat):
- *   - ZERO TTS — 100% DTMF text uplink & DTMF/FSK downlink.
- *   - Dials clean phone digits ONLY (tel:0772224568) to avoid Spreadtrum VoLTE "Call not sent".
- *   - Accounts for Yemot opening commercials with configurable Ad Delay countdown + instant
- *     1-tap "הקש 1,3" button (or manual physical keypad).
- *   - Listens LIVE on the 8kHz AudioRecord stream for Yemot's ready.wav beacon (D * D).
- *     The exact millisecond D * D is detected, automatically transmits the encoded DTMF
- *     payload (3<encoded_hebrew><checksum>#) at clean distortion-free volume!
- *   - Also provides 1-tap "📡 שלח DTMF" button in case user wants to send/re-send payload manually.
- *   - On hangup (or manual Stop), decodes Gemini's DTMF/FSK reply back into exact Hebrew text
- *     (with graceful fallback to playable voice bubble if GSM noise corrupts CRC).
+ * Multi-Turn Pure DTMF Call Session Manager for Xiaomi Qin 1s+ (Android 4.4.4 KitKat):
+ *
+ * 1. Exact Yemot Ad Flow for extension "1,3":
+ *      - Dials pure phone digits ONLY (tel:0772224568) -> no "Call not sent" errors.
+ *      - On CALL_STATE_OFFHOOK: waits 3.0s for main menu -> presses FIRST digit ("1") immediately!
+ *      - THEN waits the configurable Ad Delay (default 15s, with live countdown + instant 1-tap
+ *        "הקש 3" skip + live D*D beacon auto-skip in case no ad plays).
+ *      - Presses remaining extension digit ("3") -> listens for ready.wav (D*D) -> transmits DTMF!
+ *
+ * 2. Live In-Call DTMF Decoding + Continuous Multi-Turn Chat on ONE Call:
+ *      - Right after transmitting a turn's DTMF payload, polls the live 8kHz AudioRecord stream
+ *        every 400ms for Gemini's DTMF reply (A B C D + Len + Hebrew + CRC-16).
+ *      - As soon as decoded, emits the Hebrew reply bubble IMMEDIATELY while keeping the call OPEN!
+ *      - Yemot automatically plays ready.wav (D*D) for the next turn -> marks readyForNextTurn=true
+ *        so the user can send Turn 2, Turn 3, Turn 4... instantly without redialing or waiting for ads!
  */
 public final class CallSessionManager {
 
     public interface Callback {
-        void onStateChanged(boolean active, String statusText, boolean canSendExt, boolean canSendPayload);
-        void onRecordingTick(int elapsedSeconds);
+        void onStateChanged(
+                boolean callActive,
+                boolean readyForNextTurn,
+                String statusText,
+                String extButtonLabel,
+                boolean canSendExt,
+                boolean canSendPayload);
         void onTextDecoded(String decodedText, String backupWavPath, int durationSec);
         void onVoiceRecorded(String wavPath, int durationSec, boolean isFallbackFromText);
         void onSessionError(String message);
     }
 
     private static final int SAMPLE_RATE = 8000;
-    private static final int MAX_RECORD_SECONDS = 150;
+    private static final int MAX_RECORD_SECONDS = 300; // 5 minutes for multi-turn calls
     private static final int MAX_SAMPLES = SAMPLE_RATE * MAX_RECORD_SECONDS;
 
     private final Context appContext;
@@ -56,23 +65,30 @@ public final class CallSessionManager {
     private volatile boolean sessionActive = false;
     private volatile boolean recording = false;
     private volatile boolean seenOffhook = false;
+    private volatile boolean readyForNextTurn = false;
     private volatile char activeMode = DtmfCodec.MODE_DTMF_TEXT;
     private volatile int preferredAudioSource = MediaRecorder.AudioSource.VOICE_CALL;
-    private volatile String activeExtensionPath = DtmfCodec.DEFAULT_EXTENSION_PATH;
+    private volatile String activeFirstExt = "1";
+    private volatile String activeRestExt = "3";
+    private volatile String activeFullExt = "1,3";
     private volatile int activeAdDelaySec = AppPrefs.DEFAULT_AD_DELAY_SEC;
-    private volatile String pendingDtmfPayload = null;
-    private volatile boolean extensionSent = false;
-    private volatile boolean payloadSent = false;
-    private volatile boolean triggerExtEarly = false;
+
+    private volatile String queuedPayload = null;
+    private volatile String lastSentPayload = null;
+    private volatile boolean firstExtSent = false;
+    private volatile boolean restExtSent = false;
+    private volatile boolean triggerRestExtNow = false;
     private volatile boolean triggerPayloadManual = false;
     private volatile boolean busySendingDtmf = false;
+    private volatile boolean awaitingReply = false;
+    private volatile int replyScanStartSample = 0;
 
     private AudioRecord audioRecord;
     private Thread recordThread;
     private Thread controlThread;
     private short[] pcmBuffer;
     private int pcmSampleCount = 0;
-    private long recordStartMs = 0L;
+    private long turnStartMs = 0L;
     private PowerManager.WakeLock wakeLock;
 
     private final PhoneStateListener phoneStateListener = new PhoneStateListener() {
@@ -85,25 +101,12 @@ public final class CallSessionManager {
                 if (!seenOffhook) {
                     seenOffhook = true;
                     startAudioCapture();
-                    startCallControlThread();
+                    startMultiTurnControlLoop();
                 }
             } else if (state == TelephonyManager.CALL_STATE_IDLE) {
                 if (seenOffhook) {
                     finalizeSession();
                 }
-            }
-        }
-    };
-
-    private final Runnable tickRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (sessionActive && recording) {
-                if (payloadSent && !busySendingDtmf) {
-                    int elapsed = (int) ((System.currentTimeMillis() - recordStartMs) / 1000L);
-                    callback.onRecordingTick(elapsed);
-                }
-                mainHandler.postDelayed(this, 500L);
             }
         }
     };
@@ -120,6 +123,29 @@ public final class CallSessionManager {
         return sessionActive;
     }
 
+    public boolean isReadyForNextTurn() {
+        return sessionActive && readyForNextTurn;
+    }
+
+    /**
+     * Send a message on the ALREADY-OPEN call (multi-turn — zero redial, zero ad!).
+     */
+    public boolean sendNextTurnPrompt(String promptText, char mode) {
+        if (!sessionActive || !seenOffhook) {
+            return false;
+        }
+        String cleanPrompt = (promptText == null) ? "" : promptText.trim();
+        this.activeMode = mode;
+        this.queuedPayload = DtmfCodec.encode(cleanPrompt, mode) + "#";
+        this.readyForNextTurn = false;
+        this.awaitingReply = false;
+        this.triggerPayloadManual = false;
+        synchronized (controlLock) {
+            controlLock.notifyAll();
+        }
+        return true;
+    }
+
     public void startCallSession(
             String phone,
             String extensionPath,
@@ -128,36 +154,42 @@ public final class CallSessionManager {
             char mode,
             int audioSource) {
         if (sessionActive) {
+            // If call is already active, route seamlessly into multi-turn!
+            sendNextTurnPrompt(promptText, mode);
             return;
         }
         String cleanPhone = sanitizePhoneDigits(phone);
         this.activeMode = mode;
         this.preferredAudioSource = audioSource;
-        this.activeExtensionPath = (extensionPath == null) ? "" : extensionPath.trim();
         this.activeAdDelaySec = Math.max(0, adDelaySec);
+        parseExtensionPath(extensionPath);
+
         String cleanPrompt = (promptText == null) ? "" : promptText.trim();
-        this.pendingDtmfPayload = DtmfCodec.encode(cleanPrompt, mode) + "#";
+        this.queuedPayload = DtmfCodec.encode(cleanPrompt, mode) + "#";
+        this.lastSentPayload = this.queuedPayload;
 
         this.sessionActive = true;
         this.seenOffhook = false;
         this.recording = false;
-        this.extensionSent = false;
-        this.payloadSent = false;
-        this.triggerExtEarly = false;
+        this.readyForNextTurn = false;
+        this.firstExtSent = false;
+        this.restExtSent = false;
+        this.triggerRestExtNow = false;
         this.triggerPayloadManual = false;
         this.busySendingDtmf = false;
+        this.awaitingReply = false;
         this.pcmSampleCount = 0;
+        this.replyScanStartSample = 0;
 
         acquireWakeLock();
         if (telephonyManager != null) {
             telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE);
         }
 
-        final String extLabel = activeExtensionPath.isEmpty() ? "1,3" : activeExtensionPath;
-        postState(true, appContext.getString(R.string.status_dialing, extLabel), true, true);
+        String nextBtn = activeRestExt.isEmpty() ? activeFullExt : activeRestExt;
+        postState(true, false, appContext.getString(R.string.status_dialing, activeFullExt), nextBtn, true, true);
 
         try {
-            // Pure phone digits ONLY — never fails on Spreadtrum VoLTE / Qin 1s+
             Uri callUri = Uri.parse("tel:" + cleanPhone);
             Intent intent = new Intent(Intent.ACTION_CALL, callUri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -175,126 +207,291 @@ public final class CallSessionManager {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    callback.onStateChanged(false, "", false, false);
+                    callback.onStateChanged(false, false, "", "", false, false);
                     callback.onSessionError(err);
                 }
             });
         }
     }
 
+    private void parseExtensionPath(String extensionPath) {
+        String raw = (extensionPath == null || extensionPath.trim().isEmpty())
+                ? DtmfCodec.DEFAULT_EXTENSION_PATH
+                : extensionPath.trim();
+        this.activeFullExt = raw;
+        int commaIdx = raw.indexOf(',');
+        if (commaIdx > 0 && commaIdx < raw.length() - 1) {
+            this.activeFirstExt = raw.substring(0, commaIdx).trim();
+            this.activeRestExt = raw.substring(commaIdx + 1).trim();
+        } else if (raw.length() >= 2) {
+            this.activeFirstExt = raw.substring(0, 1);
+            this.activeRestExt = raw.substring(1);
+        } else {
+            this.activeFirstExt = raw;
+            this.activeRestExt = "";
+        }
+    }
+
     /**
-     * Triggered when user taps "הקש 1,3" as soon as the Yemot commercial ends.
+     * Triggered when user taps "הקש 3" right as the post-digit-1 Yemot ad finishes.
      */
     public void triggerExtensionNow() {
         if (!sessionActive) {
             return;
         }
         synchronized (controlLock) {
-            triggerExtEarly = true;
+            triggerRestExtNow = true;
             controlLock.notifyAll();
         }
-        if (extensionSent && !busySendingDtmf) {
+        if (restExtSent && !busySendingDtmf) {
+            final String toSend = activeRestExt.isEmpty() ? activeFullExt : activeRestExt;
             new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    transmitDtmfString(activeExtensionPath, 300, 350, R.string.status_dialing_ext, activeExtensionPath);
+                    transmitDtmfString(toSend, 320, 350, R.string.status_dialing_ext, toSend);
                 }
             }, "GeminiQin-ManualExt").start();
         }
     }
 
     /**
-     * Triggered when user taps "📡 שלח DTMF" to immediately send/resend the encoded DTMF payload.
+     * Triggered when user taps "📡 שלח DTMF" to immediately send/re-send the current DTMF payload.
      */
     public void triggerPayloadNow() {
-        if (!sessionActive || pendingDtmfPayload == null) {
+        if (!sessionActive) {
+            return;
+        }
+        final String payload = (queuedPayload != null) ? queuedPayload : lastSentPayload;
+        if (payload == null) {
             return;
         }
         synchronized (controlLock) {
-            triggerExtEarly = true;
+            triggerRestExtNow = true;
             triggerPayloadManual = true;
+            if (queuedPayload == null) {
+                queuedPayload = payload;
+                readyForNextTurn = false;
+            }
             controlLock.notifyAll();
-        }
-        if (payloadSent && !busySendingDtmf) {
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    transmitDtmfString(pendingDtmfPayload, 150, 110, R.string.status_sending_dtmf, "");
-                }
-            }, "GeminiQin-ManualPayload").start();
         }
     }
 
-    private void startCallControlThread() {
+    private void startMultiTurnControlLoop() {
         controlThread = new Thread(new Runnable() {
             @Override
             public void run() {
-                // Phase 1: Wait for Yemot opening commercial (or manual skip / ready beacon)
-                if (activeAdDelaySec <= 0) {
-                    postState(true, appContext.getString(R.string.status_wait_ad_manual, activeExtensionPath), true, true);
-                    while (sessionActive && !triggerExtEarly && !triggerPayloadManual && !checkBeaconInRecentAudio()) {
-                        waitOnControlLock(350L);
+                final String extBtnLabel = activeRestExt.isEmpty() ? activeFullExt : activeRestExt;
+
+                // STEP 1: Wait 3s for call answer + main menu, then press FIRST digit ("1") immediately!
+                postState(true, false, appContext.getString(R.string.status_wait_menu, activeFirstExt), extBtnLabel, true, true);
+                if (!sleepInterruptible(3000L)) {
+                    return;
+                }
+                if (!activeFirstExt.isEmpty() && !triggerPayloadManual) {
+                    transmitDtmfString(activeFirstExt, 320, 300, R.string.status_dialing_ext, activeFirstExt);
+                    firstExtSent = true;
+                }
+                if (!sessionActive) {
+                    return;
+                }
+
+                // STEP 2: Wait for Yemot ad AFTER pressing '1' (default 15s, instant skip via "הקש 3" or D*D beacon)
+                if (!activeRestExt.isEmpty() && !triggerPayloadManual) {
+                    if (activeAdDelaySec <= 0) {
+                        postState(true, false, appContext.getString(R.string.status_wait_ad_manual, activeRestExt), extBtnLabel, true, true);
+                        while (sessionActive && !triggerRestExtNow && !triggerPayloadManual && !checkBeaconInRecentAudio()) {
+                            waitOnControlLock(300L);
+                        }
+                    } else {
+                        for (int sec = activeAdDelaySec; sec > 0 && sessionActive && !triggerRestExtNow && !triggerPayloadManual; sec--) {
+                            postState(true, false, appContext.getString(R.string.status_wait_ad_fmt, sec, activeRestExt), extBtnLabel, true, true);
+                            for (int q = 0; q < 4 && sessionActive && !triggerRestExtNow && !triggerPayloadManual; q++) {
+                                if (checkBeaconInRecentAudio()) {
+                                    triggerRestExtNow = true;
+                                    restExtSent = true;
+                                    break;
+                                }
+                                waitOnControlLock(250L);
+                            }
+                        }
+                    }
+                    if (!sessionActive) {
+                        return;
+                    }
+
+                    // STEP 3: Press remaining extension digit ("3") to enter ext 1/3!
+                    if (!restExtSent && !triggerPayloadManual) {
+                        transmitDtmfString(activeRestExt, 320, 350, R.string.status_dialing_ext, activeRestExt);
+                        restExtSent = true;
                     }
                 } else {
-                    for (int sec = activeAdDelaySec; sec > 0 && sessionActive && !triggerExtEarly && !triggerPayloadManual; sec--) {
-                        postState(true, appContext.getString(R.string.status_wait_ad_fmt, sec), true, true);
-                        for (int q = 0; q < 4 && sessionActive && !triggerExtEarly && !triggerPayloadManual; q++) {
-                            if (checkBeaconInRecentAudio()) {
-                                triggerExtEarly = true;
-                                extensionSent = true;
+                    restExtSent = true;
+                }
+
+                // STEP 4: Multi-turn conversation loop on this SINGLE open call!
+                int turnNumber = 0;
+                while (sessionActive) {
+                    // Wait until a user message payload is queued
+                    while (sessionActive && queuedPayload == null) {
+                        readyForNextTurn = true;
+                        postState(true, true, appContext.getString(R.string.status_ready_next_turn), extBtnLabel, false, false);
+                        waitOnControlLock(500L);
+                    }
+                    if (!sessionActive) {
+                        return;
+                    }
+
+                    turnNumber++;
+                    readyForNextTurn = false;
+                    final String payloadToSend = queuedPayload;
+                    queuedPayload = null;
+                    lastSentPayload = payloadToSend;
+
+                    // Wait for Yemot ready.wav (D*D beacon) on turn 1 (on turn 2+, Yemot already opened read!)
+                    if (turnNumber == 1 && !triggerPayloadManual) {
+                        boolean beacon = checkBeaconInRecentAudio();
+                        if (!beacon) {
+                            postState(true, false, appContext.getString(R.string.status_wait_beacon), extBtnLabel, true, true);
+                            long deadline = System.currentTimeMillis() + 12000L;
+                            while (sessionActive && !triggerPayloadManual && System.currentTimeMillis() < deadline) {
+                                if (checkBeaconInRecentAudio()) {
+                                    beacon = true;
+                                    break;
+                                }
+                                waitOnControlLock(250L);
+                            }
+                        }
+                        if (!sessionActive) {
+                            return;
+                        }
+                        if (beacon && !sleepInterruptible(300L)) {
+                            return;
+                        }
+                    }
+                    triggerPayloadManual = false;
+
+                    // Transmit the encoded DTMF prompt (e.g. 3/4/5 + hebrew + checksum + #)
+                    transmitDtmfString(payloadToSend, 145, 110, R.string.status_sending_dtmf, "");
+                    if (!sessionActive) {
+                        return;
+                    }
+
+                    // Mark exact sample position right AFTER uplink ends so live decoder ONLY scans downlink!
+                    replyScanStartSample = getCurrentSampleCount();
+                    turnStartMs = System.currentTimeMillis();
+                    awaitingReply = true;
+
+                    if (activeMode == DtmfCodec.MODE_VOICE) {
+                        // Voice mode: record reply until user hits Stop or hangs up (or sends next message)
+                        postState(true, true, appContext.getString(R.string.status_voice_listening), extBtnLabel, false, false);
+                        readyForNextTurn = true;
+                        while (sessionActive && queuedPayload == null) {
+                            waitOnControlLock(500L);
+                        }
+                        continue;
+                    }
+
+                    // Live DTMF / FSK downlink decoding loop (up to 45s per turn)
+                    postState(true, false, appContext.getString(R.string.status_waiting_reply), extBtnLabel, false, true);
+                    String decodedReply = null;
+                    long replyDeadline = System.currentTimeMillis() + 45000L;
+
+                    while (sessionActive && queuedPayload == null && System.currentTimeMillis() < replyDeadline) {
+                        waitOnControlLock(450L);
+                        if (!sessionActive) {
+                            return;
+                        }
+                        decodedReply = tryLiveDecodeReply(replyScanStartSample, activeMode);
+                        if (decodedReply != null && !decodedReply.trim().isEmpty()) {
+                            break;
+                        }
+                        int secs = (int) ((System.currentTimeMillis() - turnStartMs) / 1000L);
+                        postState(true, false, appContext.getString(R.string.status_receiving_fmt, secs), extBtnLabel, false, true);
+                    }
+
+                    awaitingReply = false;
+                    if (!sessionActive) {
+                        return;
+                    }
+
+                    if (decodedReply != null && !decodedReply.trim().isEmpty()) {
+                        final String cleanReply = decodedReply.trim();
+                        final int durSec = Math.max(1, (int) ((System.currentTimeMillis() - turnStartMs) / 1000L));
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                callback.onTextDecoded(cleanReply, null, durSec);
+                            }
+                        });
+                        // Wait briefly for Yemot's chained ready.wav (D*D) before enabling next turn
+                        int afterReplyPos = getCurrentSampleCount();
+                        long nextReadyDeadline = System.currentTimeMillis() + 3000L;
+                        while (sessionActive && queuedPayload == null && System.currentTimeMillis() < nextReadyDeadline) {
+                            if (checkBeaconSince(afterReplyPos)) {
+                                sleepInterruptible(250L);
                                 break;
                             }
                             waitOnControlLock(250L);
                         }
-                    }
-                }
-                if (!sessionActive) {
-                    return;
-                }
-
-                // Phase 2: Send extension path (e.g. 1,3) unless already inside ext 1/3 (beacon heard)
-                if (!extensionSent && !triggerPayloadManual && activeExtensionPath != null && !activeExtensionPath.isEmpty()) {
-                    transmitDtmfString(activeExtensionPath, 300, 350, R.string.status_dialing_ext, activeExtensionPath);
-                    extensionSent = true;
-                }
-                if (!sessionActive) {
-                    return;
-                }
-
-                // Phase 3: Listen LIVE for Yemot ext 1/3 ready.wav beacon (D * D) up to 12 seconds
-                //          (or send immediately if user tapped "שלח DTMF").
-                boolean beaconDetected = checkBeaconInRecentAudio();
-                if (!beaconDetected && !triggerPayloadManual) {
-                    postState(true, appContext.getString(R.string.status_wait_beacon), true, true);
-                    long beaconDeadline = System.currentTimeMillis() + 12000L;
-                    while (sessionActive && !triggerPayloadManual && System.currentTimeMillis() < beaconDeadline) {
-                        if (checkBeaconInRecentAudio()) {
-                            beaconDetected = true;
-                            break;
+                    } else if (queuedPayload == null) {
+                        // Timed out without decoding — still let user retry or send next turn!
+                        postState(true, true, appContext.getString(R.string.status_retry_or_next), extBtnLabel, false, true);
+                        readyForNextTurn = true;
+                        while (sessionActive && queuedPayload == null) {
+                            waitOnControlLock(500L);
                         }
-                        waitOnControlLock(250L);
                     }
-                }
-                if (!sessionActive) {
-                    return;
-                }
-
-                if (beaconDetected) {
-                    // Brief guard after D*D finishes so Yemot read() is cleanly open
-                    if (!sleepInterruptible(300L)) {
-                        return;
-                    }
-                }
-
-                // Phase 4: Transmit encoded DTMF payload (e.g. 326130614...#)
-                if (pendingDtmfPayload != null && !pendingDtmfPayload.isEmpty()) {
-                    transmitDtmfString(pendingDtmfPayload, 150, 110, R.string.status_sending_dtmf, "");
-                    payloadSent = true;
-                    postState(true, appContext.getString(R.string.status_waiting_reply), false, true);
                 }
             }
-        }, "GeminiQin-DtmfControl");
+        }, "GeminiQin-MultiTurnControl");
         controlThread.start();
+    }
+
+    private synchronized int getCurrentSampleCount() {
+        return pcmSampleCount;
+    }
+
+    private String tryLiveDecodeReply(int fromSample, char mode) {
+        short[] slice;
+        int len;
+        synchronized (this) {
+            if (pcmBuffer == null || pcmSampleCount - fromSample < SAMPLE_RATE) {
+                return null;
+            }
+            len = pcmSampleCount - fromSample;
+            slice = new short[len];
+            System.arraycopy(pcmBuffer, fromSample, slice, 0, len);
+        }
+        if (mode == DtmfCodec.MODE_FSK) {
+            String fsk = FskDemodulator.decode(slice, len);
+            if (fsk != null) return fsk;
+            return DtmfDemodulator.decode(slice, len);
+        }
+        String dtmf = DtmfDemodulator.decode(slice, len);
+        if (dtmf != null) return dtmf;
+        return FskDemodulator.decode(slice, len);
+    }
+
+    private boolean checkBeaconInRecentAudio() {
+        int cur = getCurrentSampleCount();
+        int from = Math.max(0, cur - SAMPLE_RATE * 2);
+        return checkBeaconSince(from);
+    }
+
+    private boolean checkBeaconSince(int fromSample) {
+        short[] snapshot;
+        int len;
+        synchronized (this) {
+            if (pcmBuffer == null || pcmSampleCount - fromSample < 2400) {
+                return false;
+            }
+            int windowLen = Math.min(pcmSampleCount - fromSample, SAMPLE_RATE * 2);
+            int start = pcmSampleCount - windowLen;
+            snapshot = new short[windowLen];
+            System.arraycopy(pcmBuffer, start, snapshot, 0, windowLen);
+            len = windowLen;
+        }
+        return DtmfDemodulator.containsReadyBeacon(snapshot, 0, len);
     }
 
     private void waitOnControlLock(long ms) {
@@ -306,25 +503,6 @@ public final class CallSessionManager {
         }
     }
 
-    /**
-     * Checks the last 1.6 seconds of live captured PCM audio for Yemot's ready.wav beacon (D * D).
-     */
-    private boolean checkBeaconInRecentAudio() {
-        short[] snapshot;
-        int len;
-        synchronized (this) {
-            if (pcmBuffer == null || pcmSampleCount < 3200) {
-                return false;
-            }
-            int windowLen = Math.min(pcmSampleCount, SAMPLE_RATE * 2); // last 2.0s
-            int start = pcmSampleCount - windowLen;
-            snapshot = new short[windowLen];
-            System.arraycopy(pcmBuffer, start, snapshot, 0, windowLen);
-            len = windowLen;
-        }
-        return DtmfDemodulator.containsReadyBeacon(snapshot, 0, len);
-    }
-
     private void transmitDtmfString(String seq, int toneMs, int gapMs, int statusResId, String statusArg) {
         if (seq == null || seq.isEmpty() || !sessionActive) {
             return;
@@ -333,7 +511,8 @@ public final class CallSessionManager {
         String statusText = (statusArg == null || statusArg.isEmpty())
                 ? appContext.getString(statusResId)
                 : appContext.getString(statusResId, statusArg);
-        postState(true, statusText, true, true);
+        String extBtnLabel = activeRestExt.isEmpty() ? activeFullExt : activeRestExt;
+        postState(true, false, statusText, extBtnLabel, !restExtSent, false);
 
         boolean prevSpeaker = false;
         int prevMusicVol = -1;
@@ -350,7 +529,7 @@ public final class CallSessionManager {
                         Math.max(1, (int) (maxVol * 0.75f)),
                         0);
             }
-            if (!sleepInterruptible(300L)) {
+            if (!sleepInterruptible(280L)) {
                 return;
             }
 
@@ -358,7 +537,7 @@ public final class CallSessionManager {
             for (int i = 0; i < seq.length() && sessionActive; i++) {
                 char ch = seq.charAt(i);
                 if (ch == ',') {
-                    if (!sleepInterruptible(2200L)) {
+                    if (!sleepInterruptible(2000L)) {
                         return;
                     }
                     continue;
@@ -437,14 +616,16 @@ public final class CallSessionManager {
     }
 
     private void postState(
-            final boolean active,
+            final boolean callActive,
+            final boolean readyNext,
             final String text,
+            final String extBtnLabel,
             final boolean canSendExt,
             final boolean canSendPayload) {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                callback.onStateChanged(active, text, canSendExt, canSendPayload);
+                callback.onStateChanged(callActive, readyNext, text, extBtnLabel, canSendExt, canSendPayload);
             }
         });
     }
@@ -459,6 +640,7 @@ public final class CallSessionManager {
     public void release() {
         recording = false;
         sessionActive = false;
+        readyForNextTurn = false;
         busySendingDtmf = false;
         synchronized (controlLock) {
             controlLock.notifyAll();
@@ -466,7 +648,6 @@ public final class CallSessionManager {
         if (controlThread != null) {
             controlThread.interrupt();
         }
-        mainHandler.removeCallbacks(tickRunnable);
         cleanupListenerAndWakeLock();
         stopAudioRecordQuietly();
     }
@@ -496,7 +677,6 @@ public final class CallSessionManager {
         this.pcmBuffer = new short[SAMPLE_RATE * 16];
         this.pcmSampleCount = 0;
         this.recording = true;
-        this.recordStartMs = System.currentTimeMillis();
 
         try {
             rec.startRecording();
@@ -505,8 +685,6 @@ public final class CallSessionManager {
             stopAudioRecordQuietly();
             return;
         }
-
-        mainHandler.post(tickRunnable);
 
         recordThread = new Thread(new Runnable() {
             @Override
@@ -599,22 +777,26 @@ public final class CallSessionManager {
         if (!sessionActive) {
             return;
         }
+        final boolean wasAwaitingReply = this.awaitingReply;
+        final int scanFrom = this.replyScanStartSample;
+        final char modeSnapshot = this.activeMode;
+
         sessionActive = false;
         recording = false;
+        readyForNextTurn = false;
         busySendingDtmf = false;
+        awaitingReply = false;
         synchronized (controlLock) {
             controlLock.notifyAll();
         }
         if (controlThread != null) {
             controlThread.interrupt();
         }
-        mainHandler.removeCallbacks(tickRunnable);
         cleanupListenerAndWakeLock();
 
         final Thread worker = recordThread;
-        final char modeSnapshot = activeMode;
 
-        postState(true, appContext.getString(R.string.status_decoding), false, false);
+        postState(true, false, appContext.getString(R.string.status_decoding), "", false, false);
 
         new Thread(new Runnable() {
             @Override
@@ -636,14 +818,14 @@ public final class CallSessionManager {
                     pcmSampleCount = 0;
                 }
 
+                // If all text turns were already live-decoded and this wasn't voice mode, finish cleanly!
+                if (!wasAwaitingReply && modeSnapshot != DtmfCodec.MODE_VOICE) {
+                    postState(false, false, "", "", false, false);
+                    return;
+                }
+
                 if (samplesSnapshot == null || countSnapshot < SAMPLE_RATE / 4) {
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            callback.onStateChanged(false, "", false, false);
-                            callback.onSessionError(appContext.getString(R.string.status_empty_recording));
-                        }
-                    });
+                    postState(false, false, "", "", false, false);
                     return;
                 }
 
@@ -662,42 +844,34 @@ public final class CallSessionManager {
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            callback.onStateChanged(false, "", false, false);
+                            callback.onStateChanged(false, false, "", "", false, false);
                             if (finalWavPath != null) {
                                 callback.onVoiceRecorded(finalWavPath, durationSec, false);
-                            } else {
-                                callback.onSessionError(appContext.getString(R.string.status_empty_recording));
                             }
                         }
                     });
                     return;
                 }
 
-                // Decode DTMF (primary) or FSK (backup)
-                String decoded = null;
-                if (modeSnapshot == DtmfCodec.MODE_DTMF_TEXT) {
+                // Final decode attempt over pending turn slice (then full recording as fallback)
+                int start = Math.max(0, Math.min(scanFrom, countSnapshot));
+                String decoded = DtmfDemodulator.decodeRange(samplesSnapshot, start, countSnapshot - start);
+                if (decoded == null && start > 0) {
                     decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
-                    if (decoded == null) {
-                        decoded = FskDemodulator.decode(samplesSnapshot, countSnapshot);
-                    }
-                } else if (modeSnapshot == DtmfCodec.MODE_FSK) {
+                }
+                if (decoded == null) {
                     decoded = FskDemodulator.decode(samplesSnapshot, countSnapshot);
-                    if (decoded == null) {
-                        decoded = DtmfDemodulator.decode(samplesSnapshot, countSnapshot);
-                    }
                 }
 
                 final String finalDecoded = decoded;
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        callback.onStateChanged(false, "", false, false);
+                        callback.onStateChanged(false, false, "", "", false, false);
                         if (finalDecoded != null && !finalDecoded.trim().isEmpty()) {
                             callback.onTextDecoded(finalDecoded.trim(), finalWavPath, durationSec);
                         } else if (finalWavPath != null) {
                             callback.onVoiceRecorded(finalWavPath, durationSec, true);
-                        } else {
-                            callback.onSessionError(appContext.getString(R.string.status_empty_recording));
                         }
                     }
                 });
@@ -727,7 +901,7 @@ public final class CallSessionManager {
             PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GeminiQin:CallSession");
-                wakeLock.acquire(180000L);
+                wakeLock.acquire(360000L);
             }
         } catch (Exception ignored) {
         }

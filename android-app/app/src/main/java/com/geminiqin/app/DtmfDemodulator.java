@@ -4,16 +4,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Primary GSM-Resilient DTMF Downlink Demodulator for GeminiQin (Mode '3').
+ * GSM-Hardened 8-frequency Goertzel DTMF Downlink Demodulator for GeminiQin.
  *
- * 8-frequency Goertzel DTMF decoder:
- *   - Row frequencies: 697, 770, 852, 941 Hz
- *   - Col frequencies: 1209, 1336, 1477, 1633 Hz
- *   - Sample rate: 8000 Hz, 25ms window (200 samples), 10ms hop (80 samples)
- *   - 2-frame debounce, dual-tone dominance + twist checks
- *   - Locks onto sync header A B C D, reads [Length][1-byte Hebrew][CRC-16-CCITT]
- *
- * Exact protocol mirror of yemot_server/dtmf_modem.py.
+ * Uses a 2-pass adaptive decoder (Standard Telephony -> Harsh GSM/High-Band Twist)
+ * so 1633 Hz column attenuation (which affects A, B, C, D sync symbols on cellular lines!)
+ * never prevents locking onto the A B C D header. CRC-16-CCITT guarantees 100% exact text.
  */
 public final class DtmfDemodulator {
 
@@ -74,14 +69,22 @@ public final class DtmfDemodulator {
         return s1 * s1 + s2 * s2 - coeff * s1 * s2;
     }
 
-    private static char detectFrameSymbol(short[] samples, int start, double[] windowBuf) {
+    private static char detectFrameSymbol(
+            short[] samples,
+            int start,
+            double[] windowBuf,
+            double minEnergy,
+            double minDominance,
+            double minTwist,
+            double maxTwist,
+            double minPurity) {
         double energy = 0.0;
         for (int i = 0; i < WINDOW_SAMPLES; i++) {
             double x = samples[start + i] * HANN[i];
             windowBuf[i] = x;
             energy += x * x;
         }
-        if (energy < 1.0e5) {
+        if (energy < minEnergy) {
             return 0;
         }
 
@@ -113,46 +116,49 @@ public final class DtmfDemodulator {
             }
         }
 
-        // Dominance checks
-        if (rMax <= 3.5 * Math.max(rSecond, 1.0)) {
+        if (rMax <= minDominance * Math.max(rSecond, 1.0)) {
             return 0;
         }
-        if (cMax <= 3.5 * Math.max(cSecond, 1.0)) {
+        if (cMax <= minDominance * Math.max(cSecond, 1.0)) {
             return 0;
         }
-
-        // Twist check
         if (cMax <= 0.0) {
             return 0;
         }
         double twist = rMax / cMax;
-        if (twist < 0.15 || twist > 6.5) {
+        if (twist < minTwist || twist > maxTwist) {
             return 0;
         }
-
-        // Spectral purity check
         double purity = (rMax + cMax) / (energy * (WINDOW_SAMPLES * 0.5));
-        if (purity < 0.12) {
+        if (purity < minPurity) {
             return 0;
         }
-
         return DTMF_GRID[rBest][cBest];
     }
 
-    public static List<Character> demodulateSymbols(short[] samples, int sampleCount) {
+    private static List<Character> demodulateSymbolsWithProfile(
+            short[] samples,
+            int startOffset,
+            int sampleCount,
+            double minEnergy,
+            double minDominance,
+            double minTwist,
+            double maxTwist,
+            double minPurity) {
         List<Character> emitted = new ArrayList<Character>();
-        if (samples == null || sampleCount < WINDOW_SAMPLES) {
+        if (samples == null || sampleCount < WINDOW_SAMPLES || startOffset < 0) {
             return emitted;
         }
-
+        int endLimit = Math.min(samples.length, startOffset + sampleCount);
         double[] windowBuf = new double[WINDOW_SAMPLES];
         char candidate = 0;
         int candidateCount = 0;
         char latched = 0;
         int noneCount = 0;
 
-        for (int pos = 0; pos + WINDOW_SAMPLES <= sampleCount; pos += HOP_SAMPLES) {
-            char sym = detectFrameSymbol(samples, pos, windowBuf);
+        for (int pos = startOffset; pos + WINDOW_SAMPLES <= endLimit; pos += HOP_SAMPLES) {
+            char sym = detectFrameSymbol(
+                    samples, pos, windowBuf, minEnergy, minDominance, minTwist, maxTwist, minPurity);
             if (sym == 0) {
                 noneCount++;
                 candidate = 0;
@@ -168,7 +174,6 @@ public final class DtmfDemodulator {
                     candidate = sym;
                     candidateCount = 1;
                 }
-                // 2-frame debounce
                 if (candidateCount >= 2 && sym != latched) {
                     emitted.add(sym);
                     latched = sym;
@@ -178,12 +183,18 @@ public final class DtmfDemodulator {
         return emitted;
     }
 
+    public static List<Character> demodulateSymbols(short[] samples, int sampleCount) {
+        return demodulateSymbolsWithProfile(
+                samples, 0, sampleCount, 3.0e4, 2.6, 0.08, 12.0, 0.09);
+    }
+
     public static String decodeFromSymbols(List<Character> symbols) {
         int n = symbols.size();
         if (n < 10) {
             return null;
         }
 
+        // Scan from start to find any valid A B C D + Length + Payload + CRC-16-CCITT frame
         for (int i = 0; i <= n - 10; i++) {
             if (symbols.get(i) == 'A'
                     && symbols.get(i + 1) == 'B'
@@ -237,26 +248,43 @@ public final class DtmfDemodulator {
         return null;
     }
 
+    /**
+     * 2-pass adaptive decoder over a range [startOffset, startOffset + count).
+     */
+    public static String decodeRange(short[] samples, int startOffset, int count) {
+        if (samples == null || count < WINDOW_SAMPLES * 8 || startOffset < 0) {
+            return null;
+        }
+        // Pass 1: Standard telephony (up to ~11 dB twist tolerance for 1633 Hz GSM rolloff)
+        List<Character> syms1 = demodulateSymbolsWithProfile(
+                samples, startOffset, count, 3.0e4, 2.6, 0.08, 12.0, 0.09);
+        String res = decodeFromSymbols(syms1);
+        if (res != null) {
+            return res;
+        }
+        // Pass 2: Harsh GSM / quiet recording / heavy high-band attenuation (~14 dB twist)
+        List<Character> syms2 = demodulateSymbolsWithProfile(
+                samples, startOffset, count, 1.0e4, 2.0, 0.04, 25.0, 0.06);
+        return decodeFromSymbols(syms2);
+    }
+
     public static String decode(short[] samples, int sampleCount) {
-        List<Character> symbols = demodulateSymbols(samples, sampleCount);
-        return decodeFromSymbols(symbols);
+        return decodeRange(samples, 0, sampleCount);
     }
 
     public static String decode(short[] samples) {
-        return samples == null ? null : decode(samples, samples.length);
+        return samples == null ? null : decodeRange(samples, 0, samples.length);
     }
 
     /**
-     * Detects the Yemot ext 1/3 ready.wav beacon sequence (D, *, D) in a live PCM slice
-     * so CallSessionManager knows the exact millisecond Yemot is listening for DTMF input.
+     * Detects Yemot ext 1/3 ready.wav beacon (D, *, D) with GSM-tolerant 1633 Hz twist handling.
      */
     public static boolean containsReadyBeacon(short[] samples, int startOffset, int count) {
         if (samples == null || count < WINDOW_SAMPLES * 3 || startOffset < 0 || startOffset + count > samples.length) {
             return false;
         }
-        short[] slice = new short[count];
-        System.arraycopy(samples, startOffset, slice, 0, count);
-        List<Character> symbols = demodulateSymbols(slice, count);
+        List<Character> symbols = demodulateSymbolsWithProfile(
+                samples, startOffset, count, 1.5e4, 2.2, 0.05, 20.0, 0.07);
         for (int i = 0; i <= symbols.size() - 3; i++) {
             if (symbols.get(i) == 'D' && symbols.get(i + 1) == '*' && symbols.get(i + 2) == 'D') {
                 return true;

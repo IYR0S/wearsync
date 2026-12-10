@@ -15,10 +15,16 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Hebrew Gemini Settings screen supporting Light & Dark themes, live dial preview,
- * and editable defaults (0772224568, 1,1, 2 pauses, Voice mode, VOICE_CALL).
+ * Hebrew Gemini Settings screen supporting Hydrogen Light & Dark themes,
+ * thinking level selection, post-key-1 ad delay, and DTMF/FSK/Voice mode defaults.
  */
 public final class SettingsActivity extends Activity {
+
+    private static final int[] THINKING_VALUES = new int[]{
+            AppPrefs.THINKING_LOW,
+            AppPrefs.THINKING_MEDIUM,
+            AppPrefs.THINKING_HIGH
+    };
 
     private static final char[] MODE_VALUES = new char[]{
             DtmfCodec.MODE_DTMF_TEXT,
@@ -45,6 +51,7 @@ public final class SettingsActivity extends Activity {
     private EditText editPhone;
     private EditText editExtension;
     private EditText editPauses;
+    private Spinner spinnerThinking;
     private Spinner spinnerMode;
     private Spinner spinnerAudioSource;
     private Button btnSave;
@@ -67,6 +74,7 @@ public final class SettingsActivity extends Activity {
         editPhone = (EditText) findViewById(R.id.edit_phone);
         editExtension = (EditText) findViewById(R.id.edit_extension);
         editPauses = (EditText) findViewById(R.id.edit_pauses);
+        spinnerThinking = (Spinner) findViewById(R.id.spinner_thinking);
         spinnerMode = (Spinner) findViewById(R.id.spinner_mode);
         spinnerAudioSource = (Spinner) findViewById(R.id.spinner_audio_source);
         btnSave = (Button) findViewById(R.id.btn_save);
@@ -80,7 +88,7 @@ public final class SettingsActivity extends Activity {
         spinnerTheme.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                applyTheme(position == 0);
+                applyTheme(position == 1);
             }
 
             @Override
@@ -124,7 +132,7 @@ public final class SettingsActivity extends Activity {
 
         int[] labelIds = new int[]{
                 R.id.lbl_theme, R.id.lbl_phone, R.id.lbl_ext,
-                R.id.lbl_pauses, R.id.lbl_mode, R.id.lbl_audio
+                R.id.lbl_pauses, R.id.lbl_thinking, R.id.lbl_mode, R.id.lbl_audio
         };
         for (int id : labelIds) {
             ((TextView) findViewById(id)).setTextColor(t.textSecondary);
@@ -136,7 +144,7 @@ public final class SettingsActivity extends Activity {
             et.setTextColor(t.textPrimary);
         }
 
-        Spinner[] spinners = new Spinner[]{spinnerTheme, spinnerMode, spinnerAudioSource};
+        Spinner[] spinners = new Spinner[]{spinnerTheme, spinnerThinking, spinnerMode, spinnerAudioSource};
         for (Spinner sp : spinners) {
             sp.setBackground(t.makeFocusablePill(this, t.surface, t.surfacePressed, t.divider, 10f));
         }
@@ -149,18 +157,28 @@ public final class SettingsActivity extends Activity {
 
     private void setupSpinners() {
         String[] themeLabels = new String[]{
-                getString(R.string.theme_opt_dark),
-                getString(R.string.theme_opt_light)
+                getString(R.string.theme_opt_light),
+                getString(R.string.theme_opt_dark)
         };
         ArrayAdapter<String> themeAdapter = new ArrayAdapter<String>(
                 this, android.R.layout.simple_spinner_item, themeLabels);
         themeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinnerTheme.setAdapter(themeAdapter);
 
+        String[] thinkingLabels = new String[]{
+                getString(R.string.think_opt_low),
+                getString(R.string.think_opt_medium),
+                getString(R.string.think_opt_high)
+        };
+        ArrayAdapter<String> thinkingAdapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, thinkingLabels);
+        thinkingAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerThinking.setAdapter(thinkingAdapter);
+
         String[] modeLabels = new String[]{
-                getString(R.string.mode_opt_voice),
                 getString(R.string.mode_opt_dtmf),
-                getString(R.string.mode_opt_fsk)
+                getString(R.string.mode_opt_fsk),
+                getString(R.string.mode_opt_voice)
         };
         ArrayAdapter<String> modeAdapter = new ArrayAdapter<String>(
                 this, android.R.layout.simple_spinner_item, modeLabels);
@@ -180,12 +198,23 @@ public final class SettingsActivity extends Activity {
     }
 
     private void loadValues() {
-        spinnerTheme.setSelection(prefs.isDarkMode() ? 0 : 1);
+        spinnerTheme.setSelection(prefs.isDarkMode() ? 1 : 0);
         editPhone.setText(prefs.getPhone());
         editExtension.setText(prefs.getExtensionPath());
         editPauses.setText(String.valueOf(prefs.getAdDelaySeconds()));
 
+        int currentThinking = prefs.getThinkingLevel();
+        for (int i = 0; i < THINKING_VALUES.length; i++) {
+            if (THINKING_VALUES[i] == currentThinking) {
+                spinnerThinking.setSelection(i);
+                break;
+            }
+        }
+
         char currentMode = prefs.getReplyMode();
+        if (DtmfCodec.isDtmfTextMode(currentMode)) {
+            currentMode = DtmfCodec.MODE_DTMF_TEXT;
+        }
         for (int i = 0; i < MODE_VALUES.length; i++) {
             if (MODE_VALUES[i] == currentMode) {
                 spinnerMode.setSelection(i);
@@ -206,7 +235,6 @@ public final class SettingsActivity extends Activity {
         txtDialPreview.setText(getString(
                 R.string.settings_dial_preview_fmt,
                 prefs.getPhone(),
-                prefs.getExtensionPath(),
                 prefs.getAdDelaySeconds()));
     }
 
@@ -218,11 +246,19 @@ public final class SettingsActivity extends Activity {
             adDelaySec = Integer.parseInt(editPauses.getText().toString().trim());
         } catch (NumberFormatException ignored) {
         }
+        int thinkIdx = Math.max(0, Math.min(THINKING_VALUES.length - 1, spinnerThinking.getSelectedItemPosition()));
         int modeIdx = Math.max(0, Math.min(MODE_VALUES.length - 1, spinnerMode.getSelectedItemPosition()));
         int srcIdx = Math.max(0, Math.min(AUDIO_SOURCE_VALUES.length - 1, spinnerAudioSource.getSelectedItemPosition()));
-        boolean darkMode = (spinnerTheme.getSelectedItemPosition() == 0);
+        boolean darkMode = (spinnerTheme.getSelectedItemPosition() == 1);
 
-        prefs.saveAll(phone, ext, adDelaySec, MODE_VALUES[modeIdx], AUDIO_SOURCE_VALUES[srcIdx], darkMode);
+        prefs.saveAll(
+                phone,
+                ext,
+                adDelaySec,
+                MODE_VALUES[modeIdx],
+                THINKING_VALUES[thinkIdx],
+                AUDIO_SOURCE_VALUES[srcIdx],
+                darkMode);
         Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show();
         finish();
     }

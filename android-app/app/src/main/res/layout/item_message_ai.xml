@@ -3,21 +3,23 @@
     android:id="@+id/ai_item_container"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:layout_marginLeft="4dp"
+    android:layout_marginRight="2dp"
     android:background="@drawable/bg_ai_item"
     android:gravity="top"
     android:layoutDirection="rtl"
     android:orientation="horizontal"
-    android:paddingLeft="6dp"
-    android:paddingRight="4dp"
-    android:paddingTop="6dp"
-    android:paddingBottom="6dp">
+    android:paddingLeft="12dp"
+    android:paddingRight="10dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
 
     <com.geminiqin.app.GeminiSparkleView
         android:id="@+id/ai_sparkle"
-        android:layout_width="15dp"
-        android:layout_height="15dp"
-        android:layout_marginTop="2dp"
-        android:layout_marginEnd="6dp" />
+        android:layout_width="17dp"
+        android:layout_height="17dp"
+        android:layout_marginTop="3dp"
+        android:layout_marginEnd="7dp" />
 
     <TextView
         android:id="@+id/txt_ai_message"
@@ -25,8 +27,8 @@
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:gravity="right"
-        android:lineSpacingExtra="2dp"
+        android:lineSpacingExtra="3dp"
         android:textColor="@color/gemini_text_primary"
         android:textDirection="rtl"
-        android:textSize="13sp" />
+        android:textSize="15sp" />
 </LinearLayout>

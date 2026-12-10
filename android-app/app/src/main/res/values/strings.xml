@@ -1,42 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Gemini</string>
-    <string name="greeting_title">שלום</string>
-    <string name="greeting_subtitle">מאיפה נתחיל?</string>
+    <string name="greeting_subtitle">ממה להתחיל?</string>
+
+    <string name="tab_chat">שיחה</string>
+    <string name="tab_voice">קול</string>
 
     <string name="chip_1">✨  תן לי עובדה מעניינת</string>
     <string name="chip_2">💡  הסבר לי נושא בקצרה</string>
     <string name="chip_3">🌐  תרגם משפט לאנגלית</string>
 
-    <string name="input_hint">שאל את Gemini</string>
+    <string name="input_hint">יש לך שאלה ל-Gemini?</string>
     <string name="cd_settings">הגדרות</string>
     <string name="cd_theme">החלף מצב בהיר/כהה</string>
     <string name="cd_new_chat">שיחה חדשה</string>
-    <string name="cd_record">מיקרופון / הקלטה קולית</string>
+    <string name="cd_record">מיקרופון / תשובה קולית</string>
     <string name="cd_live">Gemini Live</string>
-    <string name="cd_stop_record">עצור ושמור הקלטה</string>
+    <string name="cd_stop_record">סיים שיחה ושמור</string>
     <string name="cd_send">שלח הודעה ב-DTMF</string>
-    <string name="cd_mode_badge">החלף מצב פעולה</string>
+    <string name="cd_thinking">בחר רמת חשיבה</string>
 
-    <string name="mode_dtmf">DTMF ▾</string>
-    <string name="mode_fsk">FSK ▾</string>
-    <string name="mode_voice">קול ▾</string>
-    <string name="mode_switched_fmt">מצב פעולה: %1$s</string>
-    <string name="theme_switched_dark">מצב כהה (AMOLED) הופעל</string>
+    <string name="think_low">Hydrogen • מהיר ▾</string>
+    <string name="think_medium">Hydrogen • מאוזן ▾</string>
+    <string name="think_high">Hydrogen • עמוק ▾</string>
+    <string name="think_switched_fmt">רמת חשיבה: %1$s</string>
+    <string name="mode_switched_chat">מצב שיחה (טקסט DTMF)</string>
+    <string name="mode_switched_voice">מצב קול (תשובה מוקלטת)</string>
+    <string name="theme_switched_dark">מצב כהה הופעל</string>
     <string name="theme_switched_light">מצב בהיר הופעל</string>
 
     <string name="btn_send_ext_now">הקש %1$s</string>
-    <string name="btn_send_dtmf_now">📡 שלח DTMF</string>
+    <string name="btn_send_dtmf_now">📡 שלח</string>
+    <string name="btn_end_call">■ סיים</string>
 
     <string name="status_dialing">מחייג ל-0772224568 (שלוחה %1$s)...</string>
-    <string name="status_wait_ad_fmt">ממתין לפרסומת (%1$d שנ׳)…</string>
-    <string name="status_wait_ad_manual">לחץ \'הקש %1$s\' בסיום הפרסומת</string>
-    <string name="status_dialing_ext">מקיש שלוחה %1$s...</string>
+    <string name="status_wait_menu">מחובר • מקיש %1$s לתפריט...</string>
+    <string name="status_wait_ad_fmt">פרסומת (%1$d שנ׳) → מקיש %2$s…</string>
+    <string name="status_wait_ad_manual">בסיום הפרסומת לחץ \'הקש %1$s\'</string>
+    <string name="status_dialing_ext">מקיש %1$s...</string>
     <string name="status_wait_beacon">מאזין לאות מוכנות מהשלוחה...</string>
     <string name="status_sending_dtmf">משדר הודעה ב-DTMF...</string>
-    <string name="status_waiting_reply">ממתין לתשובת Gemini ב-DTMF...</string>
-    <string name="status_recording_fmt">קולט תשובה מ-Gemini (%1$s)</string>
-    <string name="status_decoding">מפענח DTMF לטקסט עברי...</string>
+    <string name="status_waiting_reply">Gemini חושב… ממתין לתשובת DTMF</string>
+    <string name="status_receiving_fmt">קולט תשובת DTMF מ-Gemini (%1$d שנ׳)…</string>
+    <string name="status_ready_next_turn">שיחה פתוחה • שלח הודעה נוספת מיד</string>
+    <string name="status_voice_listening">שיחה קולית פעילה • שלח עוד או סיים</string>
+    <string name="status_retry_or_next">לא נקלט DTMF • לחץ שלח או הקלד שוב</string>
+    <string name="status_decoding">מפענח ושומר תשובה...</string>
     <string name="status_call_failed">שגיאה בביצוע השיחה</string>
     <string name="status_audio_fallback">לא זוהה DTMF נקי — נשמרה הקלטת השיחה</string>
     <string name="status_empty_recording">לא הוקלט שמע בשיחה</string>
@@ -47,11 +56,12 @@
     <string name="settings_title">הגדרות Gemini</string>
     <string name="settings_phone_label">מספר טלפון (ימות המשיח)</string>
     <string name="settings_ext_label">נתיב שלוחה (ברירת מחדל 1,3)</string>
-    <string name="settings_ad_delay_label">השהיית פרסומת (שניות, 0 = ידני)</string>
-    <string name="settings_mode_label">מצב פעולה ברירת מחדל</string>
+    <string name="settings_ad_delay_label">השהיית פרסומת אחרי מקש 1 (שניות, 0=ידני)</string>
+    <string name="settings_thinking_label">רמת חשיבה (Gemini 4 Hydrogen)</string>
+    <string name="settings_mode_label">מצב תשובה ברירת מחדל</string>
     <string name="settings_audio_source_label">מקור הקלטת שמע</string>
     <string name="settings_theme_label">מצב תצוגה</string>
-    <string name="settings_dial_preview_fmt">חיוג: %1$s → שלוחה %2$s (אחרי %3$d שנ׳)</string>
+    <string name="settings_dial_preview_fmt">%1$s → מקש ראשון → %2$d שנ׳ פרסומת → המשך</string>
     <string name="settings_save">שמור הגדרות</string>
     <string name="settings_clear_chat">נקה היסטוריית שיחה</string>
     <string name="settings_saved">ההגדרות נשמרו</string>
@@ -62,12 +72,16 @@
     <string name="dialog_cancel">ביטול</string>
     <string name="settings_back">חזרה</string>
 
-    <string name="theme_opt_dark">כהה (Gemini True Black)</string>
-    <string name="theme_opt_light">בהיר (Gemini Light)</string>
+    <string name="theme_opt_light">בהיר (Gemini Hydrogen Light)</string>
+    <string name="theme_opt_dark">כהה (Gemini Dark)</string>
 
-    <string name="mode_opt_dtmf">טקסט DTMF (מומלץ, מצב 3 — שלוחה 1,3)</string>
-    <string name="mode_opt_fsk">טקסט FSK (גיבוי, מצב 2)</string>
-    <string name="mode_opt_voice">תשובה קולית מוקלטת (מצב 1)</string>
+    <string name="think_opt_low">מהיר (Low — תשובות מיידיות)</string>
+    <string name="think_opt_medium">מאוזן (Medium — חשיבה בינונית)</string>
+    <string name="think_opt_high">עמוק (High — חשיבה מעמיקה)</string>
+
+    <string name="mode_opt_dtmf">טקסט DTMF (מומלץ — דו-כיווני)</string>
+    <string name="mode_opt_fsk">טקסט FSK (גיבוי)</string>
+    <string name="mode_opt_voice">תשובה קולית מוקלטת</string>
 
     <string name="audio_src_voice_call">שיחה קולית VOICE_CALL (ברירת מחדל)</string>
     <string name="audio_src_downlink">ערוץ נכנס VOICE_DOWNLINK</string>
