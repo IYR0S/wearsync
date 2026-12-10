@@ -276,10 +276,71 @@ function sanitizeForYemotTts(text) {
   return cleaned ? cleaned.slice(0, 400) : "לא התקבלה תשובה";
 }
 
+async function discoverFlashModel(apiKey) {
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+    );
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const list = (data && data.models) || [];
+    const usable = list.filter(
+      (m) =>
+        m &&
+        typeof m.name === "string" &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes("generateContent")
+    );
+    const flash = usable
+      .map((m) => m.name.replace(/^models\//, ""))
+      .filter((n) => n.includes("flash") && !n.includes("image") && !n.includes("audio") && !n.includes("tts"));
+    if (flash.length > 0) {
+      flash.sort().reverse();
+      return flash[0];
+    }
+    return usable.length > 0 ? usable[0].name.replace(/^models\//, "") : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function tryGenerateWithModel(model, apiKey, sysPrompt, cleanPrompt, mode) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: sysPrompt }] },
+      contents: [{ role: "user", parts: [{ text: cleanPrompt }] }],
+      generationConfig: {
+        temperature: 0.7,
+        maxOutputTokens: mode === MODE_VOICE ? 200 : 120,
+      },
+    }),
+  });
+  if (!resp.ok) {
+    let errMsg = `HTTP ${resp.status}`;
+    try {
+      const errJson = await resp.json();
+      if (errJson?.error?.message) errMsg += `: ${errJson.error.message}`;
+    } catch (_) {}
+    return { ok: false, status: resp.status, error: `${model} -> ${errMsg}` };
+  }
+  const data = await resp.json();
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const reply = parts.map((p) => p.text || "").join("").replace(/[*_`#]/g, "").trim();
+  if (reply) {
+    return { ok: true, model, reply };
+  }
+  return { ok: false, status: 200, error: `${model} -> empty candidates` };
+}
+
 async function callGeminiWithFallback(prompt, mode, env) {
   const cleanPrompt = prompt.trim() || "שלום, תן לי ברכה קצרה בעברית";
   const apiKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY) : "").trim();
-  const preferredModel = (env && env.GEMINI_MODEL ? String(env.GEMINI_MODEL) : "gemini-2.5-flash").trim();
+  const preferredModel = (env && env.GEMINI_MODEL ? String(env.GEMINI_MODEL) : "").trim();
 
   if (!apiKey) {
     return {
@@ -290,7 +351,14 @@ async function callGeminiWithFallback(prompt, mode, env) {
   }
 
   const sysPrompt = mode === MODE_VOICE ? SYSTEM_PROMPT_VOICE : SYSTEM_PROMPT_TEXT;
-  const candidates = [preferredModel, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"];
+  const candidates = [
+    preferredModel,
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
+  ];
   const models = [];
   for (const m of candidates) {
     if (m && !models.includes(m)) models.push(m);
@@ -298,46 +366,30 @@ async function callGeminiWithFallback(prompt, mode, env) {
 
   let lastErr = "unknown";
   for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
     try {
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: sysPrompt }] },
-          contents: [{ role: "user", parts: [{ text: cleanPrompt }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: mode === MODE_VOICE ? 200 : 100,
-          },
-        }),
-      });
-      if (!resp.ok) {
-        let errMsg = `HTTP ${resp.status}`;
-        try {
-          const errJson = await resp.json();
-          if (errJson?.error?.message) errMsg += `: ${errJson.error.message}`;
-        } catch (_) {}
-        lastErr = `${model} -> ${errMsg}`;
-        // Retry next model on 404/429/503; stop on 400/401/403 key errors
-        if (resp.status === 404 || resp.status === 429 || resp.status >= 500) {
-          continue;
-        }
-        break;
+      const res = await tryGenerateWithModel(model, apiKey, sysPrompt, cleanPrompt, mode);
+      if (res.ok) return res;
+      lastErr = res.error;
+      if (res.status === 404 || res.status === 429 || res.status >= 500) {
+        continue;
       }
-      const data = await resp.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const reply = parts.map((p) => p.text || "").join("").replace(/[*_`#]/g, "").trim();
-      if (reply) {
-        return { ok: true, model, reply };
-      }
-      lastErr = `${model} -> empty candidates`;
+      break;
     } catch (e) {
       lastErr = `${model} -> ${String(e)}`;
     }
   }
+
+  const discovered = await discoverFlashModel(apiKey);
+  if (discovered && !models.includes(discovered)) {
+    try {
+      const res = await tryGenerateWithModel(discovered, apiKey, sysPrompt, cleanPrompt, mode);
+      if (res.ok) return res;
+      lastErr = res.error;
+    } catch (e) {
+      lastErr = `${discovered} -> ${String(e)}`;
+    }
+  }
+
   return {
     ok: false,
     error: lastErr,
