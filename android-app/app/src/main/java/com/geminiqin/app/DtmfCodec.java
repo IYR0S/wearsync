@@ -16,13 +16,13 @@ import java.util.Map;
 public final class DtmfCodec {
 
     public static final String DEFAULT_PHONE = "0772224568";
-    public static final String DEFAULT_EXTENSION_PATH = "1,1";
+    public static final String DEFAULT_EXTENSION_PATH = "1,3";
     public static final int DEFAULT_INITIAL_PAUSES = 2;
 
     public static final char MODE_VOICE = '1';
     public static final char MODE_FSK = '2';
     public static final char MODE_DTMF_TEXT = '3';
-    public static final char DEFAULT_MODE = MODE_VOICE;
+    public static final char DEFAULT_MODE = MODE_DTMF_TEXT;
 
     private static final String CHARSET;
     private static final Map<Character, String> CHAR_TO_CODE = new HashMap<Character, String>();

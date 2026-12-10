@@ -15,43 +15,43 @@
     <string name="cd_record">מיקרופון / הקלטה קולית</string>
     <string name="cd_live">Gemini Live</string>
     <string name="cd_stop_record">עצור ושמור הקלטה</string>
-    <string name="cd_send">שלח הודעה</string>
+    <string name="cd_send">שלח הודעה ב-DTMF</string>
     <string name="cd_mode_badge">החלף מצב פעולה</string>
 
-    <string name="mode_voice">Live ▾</string>
     <string name="mode_dtmf">DTMF ▾</string>
     <string name="mode_fsk">FSK ▾</string>
+    <string name="mode_voice">קול ▾</string>
     <string name="mode_switched_fmt">מצב פעולה: %1$s</string>
     <string name="theme_switched_dark">מצב כהה (AMOLED) הופעל</string>
     <string name="theme_switched_light">מצב בהיר הופעל</string>
 
-    <string name="btn_send_ext_now">הקש 1,1</string>
-    <string name="btn_speak_prompt_now">🔊 הקרא</string>
+    <string name="btn_send_ext_now">הקש %1$s</string>
+    <string name="btn_send_dtmf_now">📡 שלח DTMF</string>
 
     <string name="status_dialing">מחייג ל-0772224568 (שלוחה %1$s)...</string>
     <string name="status_wait_ad_fmt">ממתין לפרסומת (%1$d שנ׳)…</string>
-    <string name="status_wait_ad_manual">לחץ \'הקש 1,1\' בסיום הפרסומת (%1$s)</string>
+    <string name="status_wait_ad_manual">לחץ \'הקש %1$s\' בסיום הפרסומת</string>
     <string name="status_dialing_ext">מקיש שלוחה %1$s...</string>
-    <string name="status_connecting_gemini">מתחבר ל-Gemini Deep...</string>
-    <string name="status_speaking_prompt">מקריא את ההודעה ל-Gemini...</string>
-    <string name="status_no_hebrew_tts">אין קול עברי מובנה במכשיר — דבר בקול או השתמש ב-DTMF</string>
-    <string name="status_recording_fmt">Gemini Live • מקליט (%1$s)</string>
-    <string name="status_decoding">מעבד ושומר תשובה...</string>
+    <string name="status_wait_beacon">מאזין לאות מוכנות מהשלוחה...</string>
+    <string name="status_sending_dtmf">משדר הודעה ב-DTMF...</string>
+    <string name="status_waiting_reply">ממתין לתשובת Gemini ב-DTMF...</string>
+    <string name="status_recording_fmt">קולט תשובה מ-Gemini (%1$s)</string>
+    <string name="status_decoding">מפענח DTMF לטקסט עברי...</string>
     <string name="status_call_failed">שגיאה בביצוע השיחה</string>
-    <string name="status_audio_fallback">נשמרה הקלטה קולית מהשיחה</string>
+    <string name="status_audio_fallback">לא זוהה DTMF נקי — נשמרה הקלטת השיחה</string>
     <string name="status_empty_recording">לא הוקלט שמע בשיחה</string>
     <string name="voice_message_label">הקלטת שיחה מ-Gemini</string>
-    <string name="voice_prompt_default">שיחה קולית עם Gemini Live</string>
+    <string name="voice_prompt_default">שלום</string>
 
     <!-- Settings Screen -->
     <string name="settings_title">הגדרות Gemini</string>
     <string name="settings_phone_label">מספר טלפון (ימות המשיח)</string>
-    <string name="settings_ext_label">נתיב שלוחה (ברירת מחדל 1,1)</string>
+    <string name="settings_ext_label">נתיב שלוחה (ברירת מחדל 1,3)</string>
     <string name="settings_ad_delay_label">השהיית פרסומת (שניות, 0 = ידני)</string>
     <string name="settings_mode_label">מצב פעולה ברירת מחדל</string>
     <string name="settings_audio_source_label">מקור הקלטת שמע</string>
     <string name="settings_theme_label">מצב תצוגה</string>
-    <string name="settings_dial_preview_fmt">חיוג נקי: %1$s  →  שלוחה %2$s (אחרי %3$d שנ׳)</string>
+    <string name="settings_dial_preview_fmt">חיוג: %1$s → שלוחה %2$s (אחרי %3$d שנ׳)</string>
     <string name="settings_save">שמור הגדרות</string>
     <string name="settings_clear_chat">נקה היסטוריית שיחה</string>
     <string name="settings_saved">ההגדרות נשמרו</string>
@@ -65,9 +65,9 @@
     <string name="theme_opt_dark">כהה (Gemini True Black)</string>
     <string name="theme_opt_light">בהיר (Gemini Light)</string>
 
-    <string name="mode_opt_voice">Gemini Live — שיחה קולית (שלוחה 1,1)</string>
-    <string name="mode_opt_dtmf">טקסט DTMF (מצב 3 — דורש שלוחת API)</string>
-    <string name="mode_opt_fsk">טקסט FSK (מצב 2 — דורש שלוחת API)</string>
+    <string name="mode_opt_dtmf">טקסט DTMF (מומלץ, מצב 3 — שלוחה 1,3)</string>
+    <string name="mode_opt_fsk">טקסט FSK (גיבוי, מצב 2)</string>
+    <string name="mode_opt_voice">תשובה קולית מוקלטת (מצב 1)</string>
 
     <string name="audio_src_voice_call">שיחה קולית VOICE_CALL (ברירת מחדל)</string>
     <string name="audio_src_downlink">ערוץ נכנס VOICE_DOWNLINK</string>

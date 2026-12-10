@@ -191,7 +191,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         btnSpeakPromptNow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                callSessionManager.speakPendingPromptNow();
+                callSessionManager.triggerPayloadNow();
             }
         });
 
@@ -200,10 +200,9 @@ public final class MainActivity extends Activity implements CallSessionManager.C
             public void onClick(View v) {
                 if (v instanceof TextView) {
                     String raw = ((TextView) v).getText().toString().trim();
-                    // Strip leading emoji/spaces from chip text for clean prompt
                     String prompt = raw.replaceAll("^[^\\p{L}\\p{N}]+", "").trim();
                     if (!prompt.isEmpty()) {
-                        sendPrompt(prompt, true, prefs.getReplyMode());
+                        sendPrompt(prompt, prefs.getReplyMode());
                     }
                 }
             }
@@ -220,9 +219,8 @@ public final class MainActivity extends Activity implements CallSessionManager.C
                     callSessionManager.stopAndFinalizeManually();
                 } else {
                     String typed = inputMessage.getText().toString().trim();
-                    boolean hasTyped = !typed.isEmpty();
-                    String label = hasTyped ? typed : getString(R.string.voice_prompt_default);
-                    sendPrompt(label, hasTyped, DtmfCodec.MODE_VOICE);
+                    String label = typed.isEmpty() ? getString(R.string.voice_prompt_default) : typed;
+                    sendPrompt(label, DtmfCodec.MODE_VOICE);
                 }
             }
         });
@@ -237,9 +235,9 @@ public final class MainActivity extends Activity implements CallSessionManager.C
                 }
                 String typed = inputMessage.getText().toString().trim();
                 if (!typed.isEmpty()) {
-                    sendPrompt(typed, true, prefs.getReplyMode());
+                    sendPrompt(typed, prefs.getReplyMode());
                 } else {
-                    sendPrompt(getString(R.string.voice_prompt_default), false, DtmfCodec.MODE_VOICE);
+                    sendPrompt(getString(R.string.voice_prompt_default), DtmfCodec.MODE_VOICE);
                 }
             }
         });
@@ -267,7 +265,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
                         && event.getAction() == KeyEvent.ACTION_DOWN)) {
                     String text = inputMessage.getText().toString().trim();
                     if (!text.isEmpty()) {
-                        sendPrompt(text, true, prefs.getReplyMode());
+                        sendPrompt(text, prefs.getReplyMode());
                         return true;
                     }
                 }
@@ -418,7 +416,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         chatList.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
     }
 
-    private void sendPrompt(String promptText, boolean isUserTypedText, char mode) {
+    private void sendPrompt(String promptText, char mode) {
         if (callSessionManager.isSessionActive()) {
             return;
         }
@@ -430,18 +428,19 @@ public final class MainActivity extends Activity implements CallSessionManager.C
         chatList.setSelection(chatAdapter.getCount() - 1);
         inputMessage.setText("");
 
+        btnSendExtNow.setText(getString(R.string.btn_send_ext_now, prefs.getExtensionPath()));
+
         callSessionManager.startCallSession(
                 prefs.getPhone(),
                 prefs.getExtensionPath(),
                 prefs.getAdDelaySeconds(),
                 promptText,
-                isUserTypedText,
                 mode,
                 prefs.getAudioSource());
     }
 
     @Override
-    public void onStateChanged(boolean active, String statusText, boolean canSendExt, boolean canSpeakPrompt) {
+    public void onStateChanged(boolean active, String statusText, boolean canSendExt, boolean canSendPayload) {
         headerSparkle.setAnimating(active);
         welcomeSparkle.setAnimating(active);
         statusSparkle.setAnimating(active);
@@ -450,7 +449,7 @@ public final class MainActivity extends Activity implements CallSessionManager.C
             statusBanner.setVisibility(View.VISIBLE);
             txtStatus.setText(statusText);
             btnSendExtNow.setVisibility(canSendExt ? View.VISIBLE : View.GONE);
-            btnSpeakPromptNow.setVisibility(canSpeakPrompt ? View.VISIBLE : View.GONE);
+            btnSpeakPromptNow.setVisibility(canSendPayload ? View.VISIBLE : View.GONE);
         } else {
             statusBanner.setVisibility(View.GONE);
         }

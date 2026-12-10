@@ -259,7 +259,7 @@
                 android:gravity="center"
                 android:paddingLeft="9dp"
                 android:paddingRight="9dp"
-                android:text="@string/btn_send_ext_now"
+                android:text="הקש 1,3"
                 android:textSize="10sp"
                 android:textStyle="bold" />
 
@@ -272,7 +272,7 @@
                 android:gravity="center"
                 android:paddingLeft="9dp"
                 android:paddingRight="9dp"
-                android:text="@string/btn_speak_prompt_now"
+                android:text="@string/btn_send_dtmf_now"
                 android:textSize="10sp"
                 android:textStyle="bold"
                 android:visibility="gone" />

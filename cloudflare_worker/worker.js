@@ -1,5 +1,5 @@
 /**
- * GeminiQin — Stateless Cloudflare Worker for Yemot HaMashiach
+ * GeminiQin — Stateless Cloudflare Worker for Yemot HaMashiach (Native DTMF + FSK + Voice)
  *
  * Zero dependencies, zero KV/R2 required, 0ms cold start, free tier friendly.
  * Exact protocol mirror of Android DtmfCodec / DtmfDemodulator / FskDemodulator.
@@ -7,12 +7,14 @@
  * Environment Variables (Cloudflare Dashboard -> Settings -> Variables & Secrets):
  *   - GEMINI_API_KEY (Secret): Google AI Studio API key
  *   - GEMINI_MODEL   (Optional, default: "gemini-2.5-flash")
+ *   - YEMOT_TONE_DIR (Optional, default: "/1/3" — folder containing 00.wav..15.wav & ready.wav)
  *
  * Endpoints:
  *   GET /health                  -> 200 "OK"
- *   GET /yemot                   -> Yemot HaMashiach API handler
- *   GET /audio/dtmf/<token>.wav  -> On-the-fly 8kHz 16-bit mono DTMF WAV
- *   GET /audio/fsk/<token>.wav   -> On-the-fly 8kHz 16-bit mono BFSK WAV
+ *   GET /diag                    -> Safe diagnostic check of Gemini API connectivity (no secrets leaked)
+ *   GET /yemot                   -> Yemot HaMashiach API handler (native f-/1/3/XX DTMF playback)
+ *   GET /audio/dtmf/<token>.wav  -> On-the-fly 8kHz 16-bit mono DTMF WAV (for testing/backup)
+ *   GET /audio/fsk/<token>.wav   -> On-the-fly 8kHz 16-bit mono BFSK WAV (for testing/backup)
  */
 
 const MODE_VOICE = "1";
@@ -51,7 +53,7 @@ for (let r = 0; r < 4; r++) {
 const SYSTEM_PROMPT_TEXT =
   "אתה Gemini, עוזר אישי חכם הפועל על טלפון מקשים Xiaomi Qin 1s+ דרך שיחת טלפון. " +
   "ענה תמיד בעברית ברורה, ישירה ותמציתית. " +
-  "הגבל את התשובה לעד 160 תווים ללא אימוג'ים וללא עיצוב מארקדאון.";
+  "הגבל את התשובה לעד 90 תווים ללא אימוג'ים וללא עיצוב מארקדאון.";
 
 const SYSTEM_PROMPT_VOICE =
   "אתה Gemini, עוזר אישי חכם הפועל על טלפון מקשים דרך שיחת טלפון קולית. " +
@@ -104,7 +106,7 @@ function crc16Ccitt(bytes) {
   return crc;
 }
 
-function packHebrewText(text, maxBytes = 255) {
+function packHebrewText(text, maxBytes = 120) {
   const out = [];
   for (let i = 0; i < text.length && out.length < maxBytes; i++) {
     let ch = text[i];
@@ -153,6 +155,22 @@ function buildFrameFromPacked(packed) {
   frame[body.length] = (crc >> 8) & 0xff;
   frame[body.length + 1] = crc & 0xff;
   return frame;
+}
+
+/**
+ * Build native Yemot HaMashiach id_list_message sequence referencing the 16 pre-uploaded
+ * DTMF tone WAVs (00.wav..15.wav) stored in toneDir (e.g. "/1/3"):
+ *   Sync header A(10), B(11), C(12), D(13) + nibbles of [Length][Hebrew Payload][CRC16].
+ */
+function buildYemotDtmfFileList(packed, toneDir) {
+  const cleanDir = toneDir.replace(/\/+$/, "");
+  const frame = buildFrameFromPacked(packed);
+  const indices = [10, 11, 12, 13]; // Sync A, B, C, D
+  for (let i = 0; i < frame.length; i++) {
+    indices.push((frame[i] >> 4) & 0x0f);
+    indices.push(frame[i] & 0x0f);
+  }
+  return indices.map((n) => `f-${cleanDir}/${String(n).padStart(2, "0")}`).join(".");
 }
 
 function encodeWavBytes(samples) {
@@ -220,21 +238,17 @@ function synthDtmfWav(packed) {
 function synthFskWav(packed) {
   const frame = buildFrameFromPacked(packed);
   const bits = [];
-  // 24-bit preamble (0xAA * 3)
   for (let p = 0; p < 3; p++) {
     for (let b = 7; b >= 0; b--) bits.push((0xaa >> b) & 1);
   }
-  // 16-bit sync word 0xD391
   for (let b = 15; b >= 0; b--) bits.push((0xd391 >> b) & 1);
-  // Frame bytes MSB-first
   for (let i = 0; i < frame.length; i++) {
     for (let b = 7; b >= 0; b--) bits.push((frame[i] >> b) & 1);
   }
-  // 4 trailing mark bits
   bits.push(1, 1, 1, 1);
 
-  const samplesPerBit = 160; // 50 baud at 8kHz
-  const padSamples = 1600;   // 200ms
+  const samplesPerBit = 160;
+  const padSamples = 1600;
   const amp = 0.75 * 32767.0;
   const twoPiOverSr = (2.0 * Math.PI) / SAMPLE_RATE;
 
@@ -262,43 +276,73 @@ function sanitizeForYemotTts(text) {
   return cleaned ? cleaned.slice(0, 400) : "לא התקבלה תשובה";
 }
 
-async function callGemini(prompt, mode, env) {
+async function callGeminiWithFallback(prompt, mode, env) {
   const cleanPrompt = prompt.trim() || "שלום, תן לי ברכה קצרה בעברית";
   const apiKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY) : "").trim();
-  const model = (env && env.GEMINI_MODEL ? String(env.GEMINI_MODEL) : "gemini-2.5-flash").trim();
+  const preferredModel = (env && env.GEMINI_MODEL ? String(env.GEMINI_MODEL) : "gemini-2.5-flash").trim();
 
   if (!apiKey) {
-    return `שלום מ-Gemini! קיבלתי: ${cleanPrompt}`;
+    return {
+      ok: true,
+      model: "demo",
+      reply: `שלום מ-Gemini! קיבלתי: ${cleanPrompt}`,
+    };
   }
 
   const sysPrompt = mode === MODE_VOICE ? SYSTEM_PROMPT_VOICE : SYSTEM_PROMPT_TEXT;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  try {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: sysPrompt }] },
-        contents: [{ role: "user", parts: [{ text: cleanPrompt }] }],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: mode === MODE_VOICE ? 200 : 120,
-        },
-      }),
-    });
-    if (!resp.ok) {
-      return "שגיאה בחיבור לשרת Gemini. נסה שוב בעוד רגע.";
-    }
-    const data = await resp.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const reply = parts.map((p) => p.text || "").join("").replace(/[*_`#]/g, "").trim();
-    return reply || "מצטער, לא הצלחתי להפיק תשובה כרגע.";
-  } catch (_) {
-    return "שגיאה בחיבור לשרת Gemini. נסה שוב בעוד רגע.";
+  const candidates = [preferredModel, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"];
+  const models = [];
+  for (const m of candidates) {
+    if (m && !models.includes(m)) models.push(m);
   }
+
+  let lastErr = "unknown";
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: sysPrompt }] },
+          contents: [{ role: "user", parts: [{ text: cleanPrompt }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: mode === MODE_VOICE ? 200 : 100,
+          },
+        }),
+      });
+      if (!resp.ok) {
+        let errMsg = `HTTP ${resp.status}`;
+        try {
+          const errJson = await resp.json();
+          if (errJson?.error?.message) errMsg += `: ${errJson.error.message}`;
+        } catch (_) {}
+        lastErr = `${model} -> ${errMsg}`;
+        // Retry next model on 404/429/503; stop on 400/401/403 key errors
+        if (resp.status === 404 || resp.status === 429 || resp.status >= 500) {
+          continue;
+        }
+        break;
+      }
+      const data = await resp.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const reply = parts.map((p) => p.text || "").join("").replace(/[*_`#]/g, "").trim();
+      if (reply) {
+        return { ok: true, model, reply };
+      }
+      lastErr = `${model} -> empty candidates`;
+    } catch (e) {
+      lastErr = `${model} -> ${String(e)}`;
+    }
+  }
+  return {
+    ok: false,
+    error: lastErr,
+    reply: "שגיאה בחיבור לשרת Gemini. נסה שוב בעוד רגע.",
+  };
 }
 
 function textResponse(body, status = 200) {
@@ -315,12 +359,22 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    const toneDir = (env && env.YEMOT_TONE_DIR ? String(env.YEMOT_TONE_DIR) : "/1/3").replace(/\/+$/, "");
 
     if (path === "/" || path === "/health") {
       return textResponse("OK", 200);
     }
 
-    // Stateless on-the-fly WAV synthesis for Yemot audio playback
+    if (path === "/diag") {
+      const hasKey = Boolean(env && env.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim());
+      const res = await callGeminiWithFallback("ענה במילה אחת: שלום", MODE_DTMF_TEXT, env);
+      return new Response(
+        JSON.stringify({ hasKey, toneDir, ok: res.ok, model: res.model || null, error: res.error || null, sample: res.reply }, null, 2),
+        { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } }
+      );
+    }
+
+    // Optional WAV endpoints for direct local testing / FSK fallback
     const audioMatch = path.match(/^\/audio\/(dtmf|fsk)\/([A-Za-z0-9\-_]+)\.wav$/);
     if (audioMatch) {
       try {
@@ -351,27 +405,28 @@ export default {
 
       const dtmfMsg = (params.get("dtmf_msg") || "").trim();
       if (!dtmfMsg) {
-        return textResponse("read=t- =dtmf_msg,no,240,5,15,No,no,no,,", 200);
+        // Play ready.wav (D*D DTMF beacon) and collect up to 240 DTMF digits terminated by '#'
+        return textResponse(`read=f-${toneDir}/ready=dtmf_msg,no,240,3,25,No,no,no,,,,,,`, 200);
       }
 
       let decoded;
       try {
         decoded = decodeDtmfPayload(dtmfMsg);
       } catch (_) {
-        return textResponse("id_list_message=t-שגיאה בקליטת ההודעה נסה לשלוח שוב&hangup=yes", 200);
+        return textResponse("id_list_message=t-שגיאה בקליטת ההודעה נסה לשלוח שוב&go_to_folder=hangup", 200);
       }
 
-      const reply = await callGemini(decoded.text, decoded.mode, env);
+      const result = await callGeminiWithFallback(decoded.text, decoded.mode, env);
+      const reply = result.reply;
 
       if (decoded.mode === MODE_VOICE) {
-        return textResponse(`id_list_message=t-${sanitizeForYemotTts(reply)}&hangup=yes`, 200);
+        return textResponse(`id_list_message=t-${sanitizeForYemotTts(reply)}&go_to_folder=hangup`, 200);
       }
 
-      const packed = packHebrewText(reply, 200);
-      const token = toBase64Url(packed);
-      const modemType = decoded.mode === MODE_FSK ? "fsk" : "dtmf";
-      const audioUrl = `${url.origin}/audio/${modemType}/${token}.wav`;
-      return textResponse(`id_list_message=f-${audioUrl}&hangup=yes`, 200);
+      // Native Yemot DTMF playback using 16 pre-uploaded tone files (00.wav..15.wav) in toneDir
+      const packed = packHebrewText(reply, 95);
+      const fileList = buildYemotDtmfFileList(packed, toneDir);
+      return textResponse(`id_list_message=${fileList}&go_to_folder=hangup`, 200);
     }
 
     return textResponse("Not Found", 404);

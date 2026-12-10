@@ -245,4 +245,23 @@ public final class DtmfDemodulator {
     public static String decode(short[] samples) {
         return samples == null ? null : decode(samples, samples.length);
     }
+
+    /**
+     * Detects the Yemot ext 1/3 ready.wav beacon sequence (D, *, D) in a live PCM slice
+     * so CallSessionManager knows the exact millisecond Yemot is listening for DTMF input.
+     */
+    public static boolean containsReadyBeacon(short[] samples, int startOffset, int count) {
+        if (samples == null || count < WINDOW_SAMPLES * 3 || startOffset < 0 || startOffset + count > samples.length) {
+            return false;
+        }
+        short[] slice = new short[count];
+        System.arraycopy(samples, startOffset, slice, 0, count);
+        List<Character> symbols = demodulateSymbols(slice, count);
+        for (int i = 0; i <= symbols.size() - 3; i++) {
+            if (symbols.get(i) == 'D' && symbols.get(i + 1) == '*' && symbols.get(i + 2) == 'D') {
+                return true;
+            }
+        }
+        return false;
+    }
 }

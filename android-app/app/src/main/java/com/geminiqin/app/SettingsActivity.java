@@ -21,9 +21,9 @@ import android.widget.Toast;
 public final class SettingsActivity extends Activity {
 
     private static final char[] MODE_VALUES = new char[]{
-            DtmfCodec.MODE_VOICE,
             DtmfCodec.MODE_DTMF_TEXT,
-            DtmfCodec.MODE_FSK
+            DtmfCodec.MODE_FSK,
+            DtmfCodec.MODE_VOICE
     };
 
     private static final int[] AUDIO_SOURCE_VALUES = new int[]{

@@ -15,7 +15,7 @@ public final class AppPrefs {
 
     private static final String PREFS_NAME = "geminiqin_prefs";
     private static final String KEY_PREFS_VERSION = "prefs_version";
-    private static final int CURRENT_PREFS_VERSION = 4;
+    private static final int CURRENT_PREFS_VERSION = 5;
 
     private static final String KEY_PHONE = "yemot_phone";
     private static final String KEY_EXT_PATH = "extension_path";
@@ -25,9 +25,9 @@ public final class AppPrefs {
     private static final String KEY_DARK_MODE = "dark_mode";
 
     public static final String DEFAULT_PHONE = DtmfCodec.DEFAULT_PHONE; // 0772224568
-    public static final String DEFAULT_EXT_PATH = DtmfCodec.DEFAULT_EXTENSION_PATH; // 1,1
+    public static final String DEFAULT_EXT_PATH = DtmfCodec.DEFAULT_EXTENSION_PATH; // 1,3
     public static final int DEFAULT_AD_DELAY_SEC = 15; // Typical Yemot opening ad duration (0 = manual)
-    public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_VOICE; // '1' (1,1 Gemini Deep)
+    public static final char DEFAULT_REPLY_MODE = DtmfCodec.MODE_DTMF_TEXT; // '3' (DTMF Text)
     public static final int DEFAULT_AUDIO_SOURCE = MediaRecorder.AudioSource.VOICE_CALL;
     public static final boolean DEFAULT_DARK_MODE = true;
 
